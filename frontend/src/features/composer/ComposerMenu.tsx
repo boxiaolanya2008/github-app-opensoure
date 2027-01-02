@@ -61,7 +61,7 @@ function queryEnabledMenuItems(root: HTMLElement | null): HTMLElement[] {
   );
 }
 
-function isTextEntryTarget(target: EventTarget | null): boolean {
+export function isTextEntryTarget(target: EventTarget | null): boolean {
   const element = target as HTMLElement | null;
   if (!element || typeof element.tagName !== 'string') return false;
   return element.tagName === 'INPUT' || element.tagName === 'TEXTAREA' || element.isContentEditable;
@@ -94,6 +94,19 @@ export function computeComposerMenuPosition({
   return next;
 }
 
+export function sameMenuPosition(a: MenuPosition | null, b: MenuPosition | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.top === b.top &&
+    a.bottom === b.bottom &&
+    a.left === b.left &&
+    a.right === b.right &&
+    a.width === b.width &&
+    a.maxHeight === b.maxHeight
+  );
+}
+
 // Rendered in place only as a zero-size anchor marker; the menu itself is portaled to document.body
 // so it floats above the composer box and is never clipped by the input bar or its overflow contexts.
 // Surface and viewport classes mirror the original menu popup (button-group-C7CH_e9N.js `Vr`/menu surface).
@@ -120,16 +133,15 @@ export function ComposerMenu({
     const anchor = anchorRef.current;
     if (!anchor) return;
     const rect = anchor.getBoundingClientRect();
-    setPosition(
-      computeComposerMenuPosition({
-        rect,
-        viewport: { width: window.innerWidth, height: window.innerHeight },
-        side,
-        align,
-        anchorWidth,
-        offsetX,
-      }),
-    );
+    const next = computeComposerMenuPosition({
+      rect,
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      side,
+      align,
+      anchorWidth,
+      offsetX,
+    });
+    setPosition((previous) => (sameMenuPosition(previous, next) ? previous : next));
   }, [side, align, anchorWidth, offsetX]);
 
   useLayoutEffect(() => {
