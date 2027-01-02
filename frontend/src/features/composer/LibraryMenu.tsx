@@ -23,6 +23,7 @@ export interface LibraryMenuProps {
   loading?: boolean;
   error?: string | null;
   onReload?: () => void;
+  resetKey?: string;
   className?: string;
 }
 
@@ -42,6 +43,48 @@ function secondaryPath(item: ComposerMentionItem): string {
   return item.description && item.description !== item.label ? item.description : '';
 }
 
+function samePosition(a: MenuPosition | null, b: MenuPosition): boolean {
+  if (!a) return false;
+  return a.top === b.top && a.bottom === b.bottom && a.left === b.left && a.right === b.right
+    && a.width === b.width && a.maxHeight === b.maxHeight;
+}
+
+interface ScrollRect {
+  top: number;
+  bottom: number;
+}
+
+interface ScrollableList {
+  getBoundingClientRect(): ScrollRect;
+  scrollTop: number;
+}
+
+interface ScrollOption {
+  getBoundingClientRect(): ScrollRect;
+  scrollIntoView?(options?: ScrollIntoViewOptions): void;
+}
+
+export function ensureLibraryOptionVisible(list: ScrollableList, option: ScrollOption): void {
+  const listRect = list.getBoundingClientRect();
+  const optionRect = option.getBoundingClientRect();
+  const above = optionRect.top < listRect.top;
+  const below = optionRect.bottom > listRect.bottom;
+  if (!above && !below) return;
+  if (typeof option.scrollIntoView === 'function') {
+    option.scrollIntoView({ block: 'nearest' });
+    return;
+  }
+  if (above) list.scrollTop -= listRect.top - optionRect.top;
+  else list.scrollTop += optionRect.bottom - listRect.bottom;
+}
+
+export function nextRenderLimit(current: number, activeIndex: number, itemCount: number): number {
+  if (activeIndex < current) return current;
+  const needed = Math.min(itemCount, activeIndex + 1);
+  if (current >= needed) return current;
+  return Math.ceil(needed / LIBRARY_RENDER_BATCH) * LIBRARY_RENDER_BATCH;
+}
+
 export function LibraryMenu({
   open,
   items,
@@ -52,42 +95,44 @@ export function LibraryMenu({
   loading = false,
   error = null,
   onReload,
+  resetKey = '',
   className,
 }: LibraryMenuProps) {
   const anchorRef = useRef<HTMLSpanElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const thumbFrameRef = useRef<number | null>(null);
+  const keyboardScrollRef = useRef(false);
   const [position, setPosition] = useState<MenuPosition | null>(null);
   const [thumb, setThumb] = useState({ height: 0, top: 0, opacity: 0 });
   const [renderLimit, setRenderLimit] = useState(LIBRARY_RENDER_BATCH);
 
   useEffect(() => {
     if (!open) return;
-    setRenderLimit((current) => (current === LIBRARY_RENDER_BATCH ? current : LIBRARY_RENDER_BATCH));
-  }, [open, items]);
+    setRenderLimit(LIBRARY_RENDER_BATCH);
+    if (listRef.current) listRef.current.scrollTop = 0;
+  }, [open, resetKey]);
 
   useEffect(() => {
-    if (!open) return;
-    if (activeIndex < renderLimit) return;
-    setRenderLimit((current) => {
-      const needed = Math.min(items.length, activeIndex + 1);
-      if (current >= needed) return current;
-      return Math.ceil(needed / LIBRARY_RENDER_BATCH) * LIBRARY_RENDER_BATCH;
-    });
-  }, [activeIndex, renderLimit, items.length, open]);
+    setRenderLimit((current) => nextRenderLimit(current, activeIndex, items.length));
+  }, [activeIndex, items.length, open]);
 
-  const updatePosition = useCallback(() => {
+  const updatePosition = useCallback((event?: Event) => {
+    const list = listRef.current;
+    const target = event?.target;
+    if (list && target instanceof Node && list.contains(target)) return;
     const anchor = anchorRef.current;
     if (!anchor) return;
     const rect = anchor.getBoundingClientRect();
-    const next = computeComposerMenuPosition({
+    const computed = computeComposerMenuPosition({
       rect,
       viewport: { width: window.innerWidth, height: window.innerHeight },
       side: 'top',
       align: 'start',
       anchorWidth: true,
     });
-    setPosition({ ...next, maxHeight: Math.min(next.maxHeight, LIBRARY_MENU_MAX_HEIGHT + GAP + EDGE) });
+    const next: MenuPosition = { ...computed, maxHeight: Math.min(computed.maxHeight, LIBRARY_MENU_MAX_HEIGHT + GAP + EDGE) };
+    setPosition((previous) => (samePosition(previous, next) ? previous : next));
   }, []);
 
   useLayoutEffect(() => {
@@ -127,37 +172,68 @@ export function LibraryMenu({
     );
   }, []);
 
+  const scheduleScrollbar = useCallback(() => {
+    if (typeof requestAnimationFrame !== 'function') {
+      updateScrollbar();
+      return;
+    }
+    if (thumbFrameRef.current !== null) return;
+    thumbFrameRef.current = requestAnimationFrame(() => {
+      thumbFrameRef.current = null;
+      updateScrollbar();
+    });
+  }, [updateScrollbar]);
+
+  useEffect(
+    () => () => {
+      if (thumbFrameRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(thumbFrameRef.current);
+      }
+      thumbFrameRef.current = null;
+    },
+    [],
+  );
+
   useEffect(() => {
     if (!open) return;
     const list = listRef.current;
     if (!list) return;
     const handleScroll = () => {
-      updateScrollbar();
+      scheduleScrollbar();
       if (list.scrollTop + list.clientHeight < list.scrollHeight - 120) return;
       setRenderLimit((current) => (current < items.length ? Math.min(items.length, current + LIBRARY_RENDER_BATCH) : current));
     };
-    updateScrollbar();
+    scheduleScrollbar();
     list.addEventListener('scroll', handleScroll, { passive: true });
-    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateScrollbar) : null;
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleScrollbar) : null;
     observer?.observe(list);
     return () => {
       list.removeEventListener('scroll', handleScroll);
       observer?.disconnect();
     };
-  }, [open, items.length, loading, error, position, updateScrollbar]);
+  }, [open, items.length, loading, error, position, scheduleScrollbar]);
 
   useEffect(() => {
     if (!open || loading || error) return;
+    if (!keyboardScrollRef.current) return;
+    keyboardScrollRef.current = false;
     const list = listRef.current;
     if (!list) return;
     const option = list.querySelector<HTMLElement>(`[data-library-option-index="${activeIndex}"]`);
     if (!option) return;
-    const top = option.offsetTop;
-    const bottom = top + option.offsetHeight;
-    if (top < list.scrollTop) list.scrollTop = top;
-    else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
-    updateScrollbar();
-  }, [activeIndex, items.length, open, loading, error, position, renderLimit, updateScrollbar]);
+    ensureLibraryOptionVisible(list, option);
+    scheduleScrollbar();
+  }, [activeIndex, loading, error, open, scheduleScrollbar]);
+
+  const resetInitialRef = useRef(true);
+  useEffect(() => {
+    if (resetInitialRef.current) {
+      resetInitialRef.current = false;
+      return;
+    }
+    keyboardScrollRef.current = true;
+    onActiveIndexChange(0);
+  }, [resetKey, onActiveIndexChange]);
 
   useEffect(() => {
     if (!open) return;
@@ -174,6 +250,7 @@ export function LibraryMenu({
         event.preventDefault();
         event.stopPropagation();
         const delta = event.key === 'ArrowDown' ? 1 : -1;
+        keyboardScrollRef.current = true;
         onActiveIndexChange((activeIndex + delta + items.length) % items.length);
         return;
       }
@@ -205,6 +282,12 @@ export function LibraryMenu({
     borderRadius: 'var(--border-radius-large, 12px)',
     boxShadow: 'var(--shadow-floating-border-medium, 0 8px 24px rgba(0, 0, 0, 0.16))',
     visibility: position ? undefined : 'hidden',
+  };
+
+  const handlePointerMove = (index: number) => {
+    if (index === activeIndex) return;
+    keyboardScrollRef.current = false;
+    onActiveIndexChange(index);
   };
 
   return (
@@ -275,9 +358,7 @@ export function LibraryMenu({
                       data-library-option-index={index}
                       className={joinClassNames(ROW_CLASS, selected && ROW_SELECTED_CLASS)}
                       onMouseDown={(event) => event.preventDefault()}
-                      onPointerMove={() => {
-                        if (!selected) onActiveIndexChange(index);
-                      }}
+                      onPointerMove={() => handlePointerMove(index)}
                       onClick={() => onSelect(item)}
                     >
                       <FileTypeIcon

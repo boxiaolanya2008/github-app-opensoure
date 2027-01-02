@@ -185,6 +185,7 @@ interface LibraryMenuComponentProps {
   loading?: boolean;
   error?: string | null;
   onReload?: () => void;
+  resetKey?: string;
 }
 
 interface LibraryMenuModule {
@@ -765,6 +766,7 @@ export function MessageComposer({
         : [],
     [libraryActive, libraryTrigger, mentionCandidates],
   );
+  const libraryResetKey = libraryActive ? `${libraryTrigger?.start ?? 0}:${libraryTrigger?.query ?? ''}` : '';
 
   return (
     <div
@@ -884,6 +886,7 @@ export function MessageComposer({
                   loading={libraryMentionState.loading}
                   error={libraryMentionState.error}
                   onReload={libraryMentionState.reload}
+                  resetKey={libraryResetKey}
                 />
               ) : (
                 <ComposerMenu
