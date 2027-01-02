@@ -446,6 +446,7 @@ export function ConversationTimeline({
                 createdAt={message.createdAt}
                 streaming={streamThisRow}
                 status={rowStatus}
+                attachments={message.attachments}
                 onEditMessage={onEditMessage}
               />
             </div>
