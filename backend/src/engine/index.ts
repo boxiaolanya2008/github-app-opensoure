@@ -195,9 +195,6 @@ interface ActiveRun {
 const MESSAGE_COLLECTION = 'messages';
 const SESSION_COLLECTION = 'sessions';
 const WORKSPACE_COLLECTION = 'workspaces';
-export const MAX_TOOL_ROUNDS = 12;
-const TOOL_ROUND_LIMIT_SUMMARY_INSTRUCTION =
-  'You have reached the tool call limit. Do not call any more tools. Summarize what you have done and give the final answer now.';
 const HISTORY_MESSAGE_LIMIT = 40;
 export const MAX_FILE_SNAPSHOT_BYTES = 512 * 1024;
 
@@ -615,10 +612,8 @@ export function createAgentEngine(deps: AgentEngineDeps): AgentEngine {
       const turnMessages = buildTurnMessages(history, systemPrompt);
       const assistantMessageId = run.assistantMessageId;
 
-      for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
+      for (;;) {
         if (disposed || run.cancelled || run.finished) return;
-        const isFinalSummaryRound = round === MAX_TOOL_ROUNDS;
-        if (isFinalSummaryRound) turnMessages.push({ role: 'user', content: TOOL_ROUND_LIMIT_SUMMARY_INSTRUCTION });
         const roundMessageId = run.assistantMessageIdUsed ? `msg_${randomUUID()}` : assistantMessageId;
         let roundMessage: StoredMessage | null = null;
         let roundText = '';
@@ -669,7 +664,7 @@ export function createAgentEngine(deps: AgentEngineDeps): AgentEngine {
             provider: resolved.provider,
             model: resolved.model,
             messages: turnMessages,
-            ...(isFinalSummaryRound ? {} : { tools: tooling.definitions }),
+            tools: tooling.definitions,
             sessionId: run.sessionId,
             ...(typeof run.options.reasoningEffort === 'string' && run.options.reasoningEffort.length > 0
               ? { reasoningEffort: run.options.reasoningEffort }
@@ -753,7 +748,7 @@ export function createAgentEngine(deps: AgentEngineDeps): AgentEngine {
         }
 
         const roundContent = result.content.length > 0 ? result.content : roundText;
-        const toolCalls: ToolCallSpec[] = isFinalSummaryRound ? [] : result.toolCalls;
+        const toolCalls: ToolCallSpec[] = result.toolCalls;
         const usage = result.usage;
 
         const completesRound = toolCalls.length === 0 || roundContent.length > 0;

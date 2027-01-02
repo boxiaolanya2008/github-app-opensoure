@@ -27,6 +27,7 @@ export const SESSION_COMMANDS = {
   removeSession: 'remove_session',
   sendMessage: 'send_message',
   editMessage: 'session_edit_message',
+  revertMessageFiles: 'session_revert_files',
   getSessionReadStates: 'get_session_read_states',
   setSessionReadState: 'set_session_read_state',
   setSessionReadStates: 'set_session_read_states',
@@ -623,6 +624,11 @@ export interface EditSessionMessageParams {
   workspaceId?: string;
 }
 
+export interface RevertibleFile {
+  path: string;
+  action?: 'restored' | 'deleted';
+}
+
 export interface EditSessionMessageResponse {
   session_id: string;
   message_id: string;
@@ -630,11 +636,27 @@ export interface EditSessionMessageResponse {
   session: SessionRecord;
   removed_message_ids: string[];
   reverted_files: RevertedFile[];
+  revertible_files: RevertibleFile[];
   warnings: string[];
   restarted: boolean;
   run_id?: string;
   user_message_id?: string;
   assistant_message_id?: string;
+}
+
+export interface RevertSessionFilesParams {
+  session_id?: string;
+  sessionId?: string;
+  message_id?: string;
+  messageId?: string;
+  files?: string[];
+  paths?: string[];
+}
+
+export interface RevertSessionFilesResponse {
+  session_id: string;
+  reverted_files: RevertedFile[];
+  warnings: string[];
 }
 
 const WRITE_FILE_TOOL_NAMES = new Set(['write', 'write_file', 'create', 'create_file', 'write_to_file', 'save_file', 'new_file']);
@@ -756,6 +778,9 @@ export interface UpdateSessionParams {
   reasoning_effort?: SessionReasoningEffort | string | null;
   contextWindow?: number | string | null;
   context_window?: number | string | null;
+  mode?: string;
+  currentMode?: string;
+  current_mode?: string;
 }
 
 export interface SetSessionPreferencesParams {
@@ -763,10 +788,14 @@ export interface SetSessionPreferencesParams {
   sessionId?: string;
   model?: string;
   model_id?: string;
+  modelId?: string;
   reasoningEffort?: SessionReasoningEffort | string | null;
   reasoning_effort?: SessionReasoningEffort | string | null;
   contextWindow?: number | string | null;
   context_window?: number | string | null;
+  mode?: string;
+  currentMode?: string;
+  current_mode?: string;
 }
 
 export interface SetSessionPreferencesResponse {

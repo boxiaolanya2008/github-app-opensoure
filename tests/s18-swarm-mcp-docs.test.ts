@@ -65,9 +65,21 @@ describe('S18 sub-agent tools MCP documentation', () => {
     for (const name of LIMIT_NAMES) {
       expect(research, `research missing ${name}`).toContain(name);
     }
-    for (const name of ['SWARM_MAX_DEPTH', 'DEFAULT_WAIT_TIMEOUT_MS', 'MAX_WAIT_TIMEOUT_MS', 'WAIT_POLL_INTERVAL_MS', 'MAX_TOOL_ROUNDS', 'MAX_TOOL_OUTPUT_CHARS']) {
+    for (const name of ['SWARM_MAX_DEPTH', 'DEFAULT_WAIT_TIMEOUT_MS', 'MAX_WAIT_TIMEOUT_MS', 'WAIT_POLL_INTERVAL_MS', 'MAX_TOOL_OUTPUT_CHARS']) {
       expect(subsystem, `subsystem missing ${name}`).toContain(name);
     }
+  });
+
+  it('records that the engine tool round limit was removed', () => {
+    const research = read('docs/research/103-swarm-tools-mcp.md');
+    const subsystem = read('docs/subsystems/103-swarm-tools-mcp.md');
+    for (const doc of [research, subsystem]) {
+      expect(doc).toContain('无上限');
+    }
+    const engine = read('backend/src/engine/index.ts');
+    expect(engine).not.toContain('MAX_TOOL_ROUNDS');
+    expect(engine).not.toContain('TOOL_ROUND_LIMIT_SUMMARY_INSTRUCTION');
+    expect(engine).toContain('for (;;)');
   });
 
   it('matches the sub-agent source constants', () => {

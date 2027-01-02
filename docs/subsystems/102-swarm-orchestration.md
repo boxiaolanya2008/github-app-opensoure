@@ -97,7 +97,7 @@
 ## 6. 输出顺序契约
 
 - 后端 `backend/src/engine/index.ts`：工具调用前的助手文本独立成段；工具返回后的最终文本为新段，
-  持久化/广播顺序 `text → tool_call(s) → text`；`MAX_TOOL_ROUNDS = 12` 用尽追加一次无 tools 的汇总调用。
+  持久化/广播顺序 `text → tool_call(s) → text`；工具循环无轮次上限，直到模型返回空 toolCalls。
 - 前端 `chatEvents.ts` / `conversationApi.ts`：同 id 续文在工具行后拆为 `<id>::seg:N`，`message_completed`
   累积全文按前缀锚定切分，重载恢复分段，稳定排序。
 - `ConversationTimeline.tsx`：保持输入顺序、多工具折叠、重复 key 去重、仅最后一段流式；

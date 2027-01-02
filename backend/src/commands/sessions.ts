@@ -27,6 +27,7 @@ import {
   type RenameSessionResponse,
   type ResumeSessionResponse,
   type RevertedFile,
+  type RevertSessionFilesResponse,
   type SendMessageResponse,
   type SessionFileSnapshot,
   type SessionReasoningEffort,
@@ -634,15 +635,22 @@ export function registerCommands(registry: CommandRegistry, deps: SessionCommand
     return { present: true, value: normalizeContextWindowSelection(raw) };
   };
 
+  const readModeParam = (params: Record<string, unknown>): string | undefined => {
+    const raw = params.mode ?? params.currentMode ?? params.current_mode ?? params.session_mode;
+    return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : undefined;
+  };
+
   const applyPreferencePatch = (
     session: SessionRecord,
     patch: Partial<SessionRecord>,
     effort: { present: boolean; value: SessionReasoningEffort | undefined },
     context: { present: boolean; value: number | null | undefined },
+    mode?: string,
   ): SessionRecord => {
     const nextPatch: Partial<SessionRecord> = { ...patch };
     if (effort.present) nextPatch.reasoningEffort = effort.value;
     if (context.present) nextPatch.contextWindow = context.value === undefined ? null : context.value;
+    if (mode) nextPatch.currentMode = mode;
     const updated = patchSession(db, session, nextPatch);
     if (effort.present && effort.value === undefined) delete updated.reasoningEffort;
     return updated;
@@ -1039,13 +1047,18 @@ export function registerCommands(registry: CommandRegistry, deps: SessionCommand
     if (typeof params.cwd === 'string') patch.cwd = params.cwd;
     if (typeof params.pinned === 'boolean') patch.pinned = params.pinned;
     if (typeof params.archived === 'boolean') patch.archivedAt = params.archived ? new Date().toISOString() : null;
+    const mode = readModeParam(params);
     const updated = applyPreferencePatch(
       session,
       patch,
       readReasoningEffortUpdate(params),
       readContextWindowUpdate(params),
+      mode,
     );
     broadcast({ type: SESSION_EVENTS.updated, session_id: sessionId, session: updated });
+    if (mode) {
+      broadcast({ type: SESSION_EVENTS.modeChanged, session_id: sessionId, mode, session: updated });
+    }
     if (patch.title) {
       broadcast({ type: SESSION_EVENTS.titleUpdated, session_id: sessionId, title: patch.title });
       broadcastSessionEvent(sessionId, 'session.title_changed', { title: patch.title });
@@ -1077,13 +1090,18 @@ export function registerCommands(registry: CommandRegistry, deps: SessionCommand
       patch.model = model;
       patch.modelId = model;
     }
+    const mode = readModeParam(params);
     const updated = applyPreferencePatch(
       session,
       patch,
       readReasoningEffortUpdate(params),
       readContextWindowUpdate(params),
+      mode,
     );
     broadcast({ type: SESSION_EVENTS.updated, session_id: sessionId, session: updated });
+    if (mode) {
+      broadcast({ type: SESSION_EVENTS.modeChanged, session_id: sessionId, mode, session: updated });
+    }
     return { session_id: sessionId, session: updated };
   });
 
@@ -1181,15 +1199,19 @@ export function registerCommands(registry: CommandRegistry, deps: SessionCommand
 
     const trailing = messages.slice(targetIndex + 1);
     const revertCode = params.revertCode === true || params.revert_code === true;
+    const workspaceInfo = readWorkspaceInfo(db, session.workspaceId);
+    const workspacePath = workspaceInfo?.path && existsSync(workspaceInfo.path) ? workspaceInfo.path : undefined;
+    const targets =
+      trailing.length > 0
+        ? collectRevertTargets(trailing, {
+            ...(workspacePath ? { workspacePath } : {}),
+            sessionCwd: session.cwd,
+          })
+        : [];
+    const revertibleFiles = targets.map((target) => ({ path: target.path }));
     let revertedFiles: RevertedFile[] = [];
     let warnings: string[] = [];
-    if (revertCode && trailing.length > 0) {
-      const workspaceInfo = readWorkspaceInfo(db, session.workspaceId);
-      const workspacePath = workspaceInfo?.path && existsSync(workspaceInfo.path) ? workspaceInfo.path : undefined;
-      const targets = collectRevertTargets(trailing, {
-        ...(workspacePath ? { workspacePath } : {}),
-        sessionCwd: session.cwd,
-      });
+    if (revertCode && targets.length > 0) {
       const outcome = revertSessionFiles(targets);
       revertedFiles = outcome.revertedFiles;
       warnings = outcome.warnings;
@@ -1247,10 +1269,49 @@ export function registerCommands(registry: CommandRegistry, deps: SessionCommand
       session: enrichSessionWithWorkspace(db, persisted),
       removed_message_ids: trailing.map((message) => message.id),
       reverted_files: revertedFiles,
+      revertible_files: revertibleFiles,
       warnings,
       restarted: run !== undefined,
       ...(run ? { run_id: run.runId, user_message_id: run.userMessageId, assistant_message_id: run.assistantMessageId } : {}),
     };
+  });
+
+  register(SESSION_COMMANDS.revertMessageFiles, (params): RevertSessionFilesResponse => {
+    const sessionId = readSessionId(params);
+    const session = loadSession(db, sessionId);
+    if (!session) throw sessionError(`Session not found: ${sessionId}`, 'session_not_found');
+    const messages = loadSessionMessages(db, sessionId);
+    const messageIdRaw = params.message_id ?? params.messageId;
+    const messageId = typeof messageIdRaw === 'string' ? messageIdRaw.trim() : '';
+    let scope = messages;
+    if (messageId) {
+      const targetIndex = messages.findIndex((message) => message.id === messageId);
+      if (targetIndex < 0) throw sessionError(`Message not found: ${messageId}`, 'message_not_found');
+      scope = messages.slice(targetIndex + 1);
+    }
+    const requestedRaw = params.files ?? params.paths;
+    const requested = Array.isArray(requestedRaw)
+      ? requestedRaw.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0).map((entry) => entry.trim())
+      : [];
+    if (!Array.isArray(requestedRaw) || requested.length === 0) {
+      throw sessionError('files is required', 'invalid_params');
+    }
+    const workspaceInfo = readWorkspaceInfo(db, session.workspaceId);
+    const workspacePath = workspaceInfo?.path && existsSync(workspaceInfo.path) ? workspaceInfo.path : undefined;
+    const targets = collectRevertTargets(scope, {
+      ...(workspacePath ? { workspacePath } : {}),
+      sessionCwd: session.cwd,
+    });
+    const normalizePath = (value: string): string => value.replace(/\\/g, '/').replace(/^\.\//, '');
+    const selected = new Set(requested.map(normalizePath));
+    const filtered = targets.filter((target) => selected.has(normalizePath(target.path)));
+    const outcome = revertSessionFiles(filtered);
+    const matched = new Set(filtered.map((target) => normalizePath(target.path)));
+    const warnings = [...outcome.warnings];
+    for (const path of requested) {
+      if (!matched.has(normalizePath(path))) warnings.push(`${path}: no file operation recorded`);
+    }
+    return { session_id: sessionId, reverted_files: outcome.revertedFiles, warnings };
   });
 
   const modelsHandler = (): SessionsModelsResponse => {
