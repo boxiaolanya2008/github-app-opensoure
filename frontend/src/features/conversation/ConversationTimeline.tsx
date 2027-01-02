@@ -107,6 +107,73 @@ function isThoughtMessage(message: ConversationMessage): boolean {
   return message.role === 'assistant' && (message.kind === 'thought' || message.kind === 'reasoning' || message.kind === 'thinking');
 }
 
+function dedupeKeyOf(message: ConversationMessage): string {
+  if (isToolMessage(message)) {
+    const key = toolCallKeyOf(message) ?? message.toolCallId ?? message.id;
+    return `tool:${key}`;
+  }
+  if (isThoughtMessage(message)) return `thought:${message.id}`;
+  return `${message.role}:${message.id}:${message.content}`;
+}
+
+function pickDuplicateText(existing: ConversationMessage, incoming: ConversationMessage): ConversationMessage {
+  const existingSettled = existing.status !== undefined && existing.status !== 'streaming';
+  const incomingSettled = incoming.status !== undefined && incoming.status !== 'streaming';
+  if (incomingSettled && !existingSettled) return { ...existing, ...incoming };
+  if (incoming.content.length > existing.content.length) return { ...existing, ...incoming };
+  if (incoming.durationMs !== undefined && existing.durationMs === undefined) {
+    return { ...existing, ...incoming };
+  }
+  return existing;
+}
+
+function mergeDuplicateTool(existing: ConversationMessage, incoming: ConversationMessage): ConversationMessage {
+  const merged = mergeToolResultIntoCall(existing, incoming);
+  if (!merged.content && incoming.content) merged.content = incoming.content;
+  const existingSettled = existing.status !== undefined && existing.status !== 'running' && existing.status !== 'streaming';
+  const incomingSettled = incoming.status !== undefined && incoming.status !== 'running' && incoming.status !== 'streaming';
+  if (!existingSettled && incomingSettled) {
+    merged.status = incoming.status;
+    merged.streaming = false;
+  }
+  if (existing.result === undefined && incoming.result !== undefined) merged.result = incoming.result;
+  if (existing.output === undefined && incoming.output !== undefined) merged.output = incoming.output;
+  if (existing.completedAt === undefined && incoming.completedAt !== undefined) merged.completedAt = incoming.completedAt;
+  if (existing.success === undefined && incoming.success !== undefined) merged.success = incoming.success;
+  return merged;
+}
+
+function mergeDuplicateMessages(existing: ConversationMessage, incoming: ConversationMessage): ConversationMessage {
+  if (isToolMessage(existing)) return mergeDuplicateTool(existing, incoming);
+  if (isThoughtMessage(existing)) {
+    const existingComplete = existing.status !== undefined && existing.status !== 'streaming';
+    const incomingComplete = incoming.status !== undefined && incoming.status !== 'streaming';
+    if (incomingComplete && !existingComplete) return { ...existing, ...incoming };
+    if (incoming.content.length > existing.content.length) return { ...existing, ...incoming };
+    if (incoming.durationMs !== undefined && existing.durationMs === undefined) {
+      return { ...existing, ...incoming };
+    }
+    return existing;
+  }
+  return pickDuplicateText(existing, incoming);
+}
+
+function dedupeTimelineMessages(messages: ConversationMessage[]): ConversationMessage[] {
+  const order: string[] = [];
+  const byKey = new Map<string, ConversationMessage>();
+  for (const message of messages) {
+    const key = dedupeKeyOf(message);
+    const existing = byKey.get(key);
+    if (!existing) {
+      order.push(key);
+      byKey.set(key, message);
+      continue;
+    }
+    byKey.set(key, mergeDuplicateMessages(existing, message));
+  }
+  return order.map((key) => byKey.get(key)!);
+}
+
 function isErrorMessage(message: ConversationMessage): boolean {
   return message.kind === 'error' || message.status === 'error' || message.status === 'failed';
 }
@@ -249,7 +316,7 @@ export function ConversationTimeline({
   const toolListRefs = useRef(new Map<string, HTMLDivElement>());
 
   const visibleLimit = Math.max(0, maxVisibleToolCalls);
-  const timelineMessages = useMemo(() => mergeToolResultRows(messages), [messages]);
+  const timelineMessages = useMemo(() => dedupeTimelineMessages(mergeToolResultRows(messages)), [messages]);
   const groupedMessages = useMemo(() => groupTimelineMessages(timelineMessages), [timelineMessages]);
 
   useEffect(() => {
