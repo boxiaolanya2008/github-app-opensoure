@@ -526,7 +526,7 @@ export function ViewTool({ message, className }: ToolCardProps) {
                         aria-hidden="true"
                         data-line-number=""
                         style={{ width: `calc(${gutterWidth} + 12px)` }}
-                        className="shrink-0 select-none whitespace-nowrap break-normal pr-3 text-right text-muted tabular-nums"
+                        className="shrink-0 select-none whitespace-nowrap pr-3 text-right text-muted tabular-nums"
                       >
                         {startLine + index}
                       </span>

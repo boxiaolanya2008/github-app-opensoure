@@ -16,7 +16,6 @@ describe('ViewTool line number gutter', () => {
     expect(gutterMatch).not.toBeNull();
     const gutter = gutterMatch![0];
     expect(gutter).toContain('whitespace-nowrap');
-    expect(gutter).toContain('break-normal');
     expect(gutter).toContain('shrink-0');
     expect(gutter).toContain('text-right');
     expect(VIEW_TOOL).toContain('<div key={`line-${index}`} className="flex items-start">');
