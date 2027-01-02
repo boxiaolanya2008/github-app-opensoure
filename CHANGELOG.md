@@ -2,6 +2,20 @@
 
 All notable changes to the reconstruction workspace are recorded here.
 
+## [3.15.0] - 2027-01-02 — SW7 对话界面修复
+
+### Fixed
+- **删除状态栏 Stop 按钮 / Retry 仅连接异常显示（SW7 T1，PR #681 / issue #682）**：`ConversationStatusBar` 不再渲染 `conversation-status-stop`（`StopGlyph`/`showStop`/`handleStop` 移除，`onStop` 仅兼容保留）；新增 `frontend/src/features/conversation/connectionError.ts`（`CONNECTION_ERROR_PATTERN` / `isConnectionError`）；`ConversationTimeline` 的空态错误行、`conversation-error-banner`、最后错误行 Retry，`ConversationErrorRow` 的 `Try again`，以及 `ChatDetailPage` 的 `chat-send-error` Retry（`chat-retry-send`）仅在连接异常时显示。配额（`Monthly AI credits exhausted`）、速率限制、工具失败与模型错误不再显示重试。测试：`tests/round18-remove-retry.test.ts`。
+- **工具调用次数上限删除 / 偏好保存 / 可回退文件（SW7 T3，PR #683 / issue #684）**：`backend/src/engine/index.ts` 移除 `MAX_TOOL_ROUNDS`、`TOOL_ROUND_LIMIT_SUMMARY_INSTRUCTION` 与超限汇总轮，工具循环 `for (;;)` 每轮携带 `tools`，直到模型返回 `toolCalls.length === 0`；`session_set_preferences` / `update_session` 持久化 `model`、`reasoningEffort`、`contextWindow`、`mode` 并广播 `session_updated`（带 mode 时额外 `session_mode_changed`）；`session_edit_message` 返回 `revertible_files`（trailing 文件工具操作目标）并在未同时回退时暂存到 KV `sessions:pending-revert`；新增 `SESSION_COMMANDS.revertMessageFiles = 'session_revert_files'`（`{ session_id, message_id?, files }` → `{ session_id, reverted_files, warnings }`），按选中文件回退，trailing 已删除时使用暂存。测试：`tests/sw4-swarm-errors.test.ts`、`tests/s18-swarm-mcp-docs.test.ts`、`tests/round18-edit-backend.test.ts`、`tests/round10-session-prefs.test.ts`。
+- **前端会话偏好持久化、inline 编辑与按文件回退对话框（SW7 T2，PR #688 / issue #689）**：`ChatDetailPage` 从会话记录恢复 `mode` / 模型 / 思考等级 / 上下文，模型、模式、effort、context 选择经 `sessionActions.setSessionPreferences` 保存（`sessionStore` 支持 `modelId`/`mode`，乐观更新与失败回滚）；编辑消息直接调用 `sessionActions.editMessage` 替换并截断后续上下文，`revertible_files` 非空时打开新增的 `RevertCodeFilesDialog`（复选框默认未选、`revert-code-files-dialog` / `revert-code-file-checkbox` / `revert-code-files-confirm`），确认后 `sessionActions.revertFiles` 调 `session_revert_files`；页面不再渲染 `EditMessageDialog`。测试：`tests/round18-edit-ui.test.ts`、`tests/round10-session-prefs.test.ts`。
+- **携带图片的消息附件不可见（SW7 T4，PR #686 / issue #685）**：`frontend/src/features/chats/chatEvents.ts` 的 `normalizeStoredMessages` 与 `user_message` 事件规范化并保留 `attachments`（兼容旧字段 `name/filename/path/mimeType/mime_type/dataUrl/data_url/url/size/kind/type` 与 `images`/`files`，从 `data:image` 推断 mime/kind）；`ConversationAttachment` 增加 `dataUrl` / `mime` / `thumbnail`；`MessageBubble` 在用户气泡正文下方渲染 `user-message-attachments`（图片缩略图 `user-message-attachment-image`，其余文件芯片 `user-message-attachment-chip`，pending/乐观消息同样显示）；引擎持久化用户消息 `attachments` 并在事件中携带。测试：`tests/sw7-message-attachments.test.ts`。
+- **回复分段与会话结束误判（SW7 T4，PR #686 / issue #685）**：同一 `messageId` 在工具行或非助手文本行后续写拆为 `<messageId>::seg:N` 独立段，`text(工具前) → tool → text(中间) → tool → text(结束)` 顺序与完成态保持；`message_completed` 只完成该条消息，不再设置 `running:false`；仅 `status` 事件的 `turn_end` / `aborted` / `idle` 结算流式消息（`cancelled`/`error`/`interrupted:true` → `interrupted`）并结束 running。
+- **工具卡片 / 文件预览行号错乱（commit 5fc2f88 / 3dc7016）**：`ViewTool.tsx` 行号列宽度改为 `calc(${gutterWidth} + 12px)` 并加 `whitespace-nowrap`，行容器 `flex items-start`；`ConversationFilePreview.tsx` 行号列与每个行号 `whitespace-nowrap`。测试：`tests/sw7-line-numbers.test.ts`。
+
+### Changed
+- **测试对齐（PR #687）**：`tests/round18-edit-message.test.ts` 对齐新编辑流程（inline 编辑 + `RevertCodeFilesDialog`，无 `EditMessageDialog`）。
+- **文档登记（S108 / `sw7-conversation-fixes`）**：新增 `docs/research/108-sw7-conversation-fixes.md`、`docs/subsystems/108-sw7-conversation-fixes.md`；更新 `docs/subsystems/09-conversation.md`、`54-conv-status.md`、`54-conv-errors.md`、`54-conv-timeline.md`、`54-conv-message-bubble.md`；`docs/PLAN.md` / `docs/SPEC.md` 顶部加入 SW7 生效段落（原宣传片计划/规格保留为历史）；`docs/ISSUES.md` 登记 #682 / #684 / #685 / #689 与 PR #687 占位行，`docs/PR.md` 登记 #681 / #683 / #686 / #687 / #688；`docs/INDEX.md` 追加 S108 行；`README.md` / `README-ZH.md` 增加 `## SW7 conversation fixes` / `## SW7 对话修复`。`tools/audit-coverage.mjs` 未登记 S108，`docs/COVERAGE.md` 待其所有者重新生成。
+
 ## [3.14.0] - 2027-01-02 — 去编排模式：普通消息自动子代理、代理互发消息、子代理入口直达、工具调用在文本前
 
 ### Changed

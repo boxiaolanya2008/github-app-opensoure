@@ -1,6 +1,52 @@
-# PLAN — 桌面端应用宣传片制作（Promo Video，2026-12-30）
+# PLAN — SW7 对话界面修复（2027-01-02，已批准并合并）＋桌面端应用宣传片制作（Promo Video，2026-12-30）
 
+> **当前生效的计划是下面的「SW7 对话界面修复」段落**（2027-01-02 批准并合并到 master，commit `b3ef3cb..3dc7016`）。
+> 其后的「桌面端应用宣传片制作（Promo Video，2026-12-30）」是更早的计划，原文保留作为历史记录。
 > 上一版计划归档于 [PLAN-v3-archive.md](PLAN-v3-archive.md)；对应规格归档于 [SPEC-v3-archive.md](SPEC-v3-archive.md)。
+> SW7 子系统登记：[docs/subsystems/108-sw7-conversation-fixes.md](subsystems/108-sw7-conversation-fixes.md)；
+> 调研：[docs/research/108-sw7-conversation-fixes.md](research/108-sw7-conversation-fixes.md)。
+
+## SW7 对话界面修复（2027-01-02，已批准并合并）
+
+### 目标
+
+修复 Canvas / 对话界面的 7 项问题，并顺带修复工具卡片 / 文件预览的行号错乱：
+
+1. 删除会话底部状态栏的 `Stop` 按钮（`conversation-status-stop`）。
+2. `Retry` 仅在连接异常时显示（配额、速率限制、工具失败、模型错误不显示重试）。
+3. 用户修改模型 / 思考等级 / 上下文长度 / 模式后保存用户选择，重载会话后恢复。
+4. 删除工具调用次数上限（引擎不再有 `MAX_TOOL_ROUNDS` 与超限汇总轮）。
+5. 编辑历史消息直接替换原消息并截断后续上下文；有代码改动时弹出自定义勾选回退对话框，按文件回退。
+6. 修复模型正常消息被误判为会话结束，以及回复被拆成「开始 / 中间 / 结束」多段或合并的问题。
+7. 携带图片的消息发送后图片不可见（保留并渲染用户消息附件）。
+8. （额外）工具卡片 / 文件预览行号错乱（换行、错位）。
+
+### 架构与分工
+
+| 任务 | 负责 | 交付 | 对应 PR / issue |
+|---|---|---|---|
+| T1 | ui-status-retry | `frontend/src/features/conversation/connectionError.ts`（`isConnectionError`）；`ConversationStatusBar` 移除 Stop；`ConversationTimeline` / `ConversationErrorRow` / `ChatDetailPage` 仅连接异常显示 Retry；测试 | PR #681 / issue #682 |
+| T3 | backend-contract | `backend/src/engine/index.ts` 移除 `MAX_TOOL_ROUNDS` 与汇总轮（`for (;;)` 直到无 toolCalls）；`session_set_preferences` / `update_session` 保存 model/reasoningEffort/contextWindow/mode 并广播；`session_edit_message` 返回 `revertible_files` 并在 trailing 删除后以 KV `sessions:pending-revert` 暂存；新增 `session_revert_files` 按 `files` 回退 | PR #683 / issue #684 |
+| T2 | frontend-page-prefs | `ChatDetailPage` 持久化并恢复模型/思考等级/上下文/模式；inline 编辑直接替换并截断上下文；新增 `RevertCodeFilesDialog`（`sessionActions.revertFiles`）；`ChatDetailPage` 不再渲染 `EditMessageDialog` | PR #688 / issue #689 |
+| T4 | message-stream-attachments | `chatEvents.ts` 保留并规范化 `user_message` / 历史消息 `attachments`；`MessageBubble` 渲染 `user-message-attachments` 图片缩略图 / 文件 chip；分段边界含工具行；`message_completed` 不驱动结束，仅 `turn_end`/`idle`/`aborted` 结算 | PR #686 / issue #685 |
+| 行号 | line-number-fix | `ViewTool.tsx` 行号列 `width: calc(gutter + 12px)` + `whitespace-nowrap`、行 `flex items-start`；`ConversationFilePreview` 行号列 `whitespace-nowrap`；`tests/sw7-line-numbers.test.ts` | commit 5fc2f88 / 3dc7016 |
+| 测试对齐 | backend-contract-edit-flow | `tests/round18-edit-message.test.ts` 对齐新流程（inline 编辑 + `RevertCodeFilesDialog`） | PR #687（无对应 issue） |
+| 文档 | docs-finalize | `docs/subsystems/108-*`、`docs/research/108-*`、更新 09 / 54-conv-* 文档、PLAN/SPEC/ISSUES/PR/INDEX/README/CHANGELOG | 本分支 `feat/docs-finalize` |
+
+### 验收标准
+
+- 7 项需求与行号修复均落盘并在 master；相关测试通过：`tests/sw7-message-attachments.test.ts`（15）、`tests/sw7-line-numbers.test.ts`（4）、
+  `tests/round18-remove-retry.test.ts`、`tests/round18-edit-backend.test.ts`、`tests/round18-edit-ui.test.ts`、
+  `tests/round18-edit-message.test.ts`、`tests/round10-session-prefs.test.ts`、`tests/sw4-swarm-errors.test.ts`、`tests/s18-swarm-mcp-docs.test.ts`。
+- 文档无残留旧描述：状态栏 `Stop`/`Retry`、`MAX_TOOL_ROUNDS` / 12 轮上限、编辑前 `EditMessageDialog` 二选一、`message_completed` 驱动会话结束。
+- `npx vitest run tests/round18-conventions.test.ts tests/s18-swarm-mcp-docs.test.ts` 不回归。
+- issue #682 / #684 / #685 / #689 与 PR #681 / #683 / #686 / #687 / #688 在 `docs/ISSUES.md` / `docs/PR.md` 登记；CHANGELOG 新增 `## [3.15.0] - 2027-01-02`。
+
+---
+
+# PLAN（历史）— 桌面端应用宣传片制作（Promo Video，2026-12-30）
+
+> 以下为 2026-12-30 的宣传片计划原文，当前不再作为生效计划；SW7 段落见上方。
 
 ## 目标
 

@@ -8,7 +8,8 @@
 `MessageBubble` 渲染会话时间线中的单条消息行（`role: user | assistant | system`），对外导出
 `MessageBubble`、`MessageBubbleProps`（默认导出同名组件），调用方为
 `ConversationTimeline.tsx`，props 保持兼容：`role`、`content`、`messageId?`、`createdAt?`、
-`streaming?`、`status?`、`className?`。
+`streaming?`、`status?`、`className?`；SW7 新增 `attachments?: ConversationAttachment[]` 与
+`onEditMessage?: (messageId: string, nextText: string) => void`（见 `108-sw7-conversation-fixes.md`）。
 
 ## 2. 用户消息
 
@@ -24,6 +25,13 @@
 - 操作行：`data-testid="user-message-actions"` 悬停/聚焦淡入（`group-hover/message`、
   `group-focus-within/message`、150ms）；左侧绝对定位区显示 `Pending` 或时间戳；
   复制按钮 `aria-label="Copy user message"`、`title` 为 `Copy`/`Copied`。
+- 附件（SW7）：气泡正文下方 `data-testid="user-message-attachments"`（`mt-2 flex flex-wrap items-center gap-2`）；
+  图片缩略图 `data-testid="user-message-attachment-image"`（`size-16 rounded-small object-cover`，src 取 `thumbnail` / `dataUrl` / `url` / data·http·blob 路径），
+  其余文件芯片 `data-testid="user-message-attachment-chip"`（`max-w-[200px] truncate`）；pending/乐观消息同样渲染。
+- inline 编辑（SW7）：非 pending、有 `messageId` 且传入 `onEditMessage` 时，操作行显示 `user-message-edit-button`
+  （`Edit`）；点击或双击气泡进入编辑态，气泡替换为 `user-message-edit` 内含 `user-message-edit-input` textarea 与
+  `user-message-edit-cancel`（`Cancel`）/ `user-message-edit-save`（`Save`）；Enter 或 Ctrl/Cmd+Enter 保存，Esc 取消；
+  文本未变不触发 `onEditMessage`。编辑态不渲染附件容器。
 
 ## 3. 助手消息
 
@@ -54,9 +62,12 @@
 ## 5. 验证
 
 - `npx tsc --noEmit -p frontend/tsconfig.json` 通过。
-- 未改动 `MarkdownLite.tsx`、`types.ts`、`icons.tsx`、`format.ts` 与调用方 `ConversationTimeline.tsx`。
+- 未改动 `MarkdownLite.tsx`、`icons.tsx`、`format.ts`；SW7 在 `types.ts` 的 `ConversationAttachment` 增加 `dataUrl` / `mime` / `thumbnail`，并同步 `ConversationTimeline.tsx` 透传 `attachments` 与 `onEditMessage`。
+- SW7 测试：`npx vitest run tests/sw7-message-attachments.test.ts tests/round18-edit-ui.test.ts tests/round18-edit-message.test.ts`。
 
 ## 6. 已知限制
 
-见 `docs/research/54-conv-message-bubble.md` §4–§5：未还原附件 chips、书签/更多操作菜单（fork、gist、费用）、
-排队消息编辑/移除、相对时间 tooltip，以及富 markdown（KaTeX/mermaid/代码高亮）。
+见 `docs/research/54-conv-message-bubble.md` §4–§5：未还原书签/更多操作菜单（gist、fork、费用）、
+排队消息编辑/移除、相对时间 tooltip，以及富 markdown（KaTeX/mermaid/代码高亮）。SW7 已渲染用户消息的图片缩略图与
+文件芯片，但 `MessageBubble` 不直接使用 `Attachments.tsx` 的 `MessageAttachments`（图片预览对话框、复制路径/链接、
+`+N more` 折叠仍只在 `MessageAttachments` 中）；助手消息不渲染附件。

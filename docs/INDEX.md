@@ -15,7 +15,7 @@
 | S93 | [PLAN.md](PLAN.md) | present | v2 还原计划与 R01–R40 分工（含 S41 LLM Providers / S42 Get Started / S43–S47 第二轮收敛 / S48–S52 第三轮收敛 / S54–S55 第四轮收敛 / S56–S58 第五轮收敛 / S59–S65 第六轮收敛 / S66–S73 第七轮收敛 / S74–S89 第八轮收敛） |
 | S94 | [SPEC.md](SPEC.md) | present | v2 保真契约与线协议规格 |
 
-## 领域登记表（S01–S104）
+## 领域登记表（S01–S108）
 
 | ID | 成员 | 领域 | 状态 | research | subsystem |
 |---|---|---|---|---|---|
@@ -115,5 +115,9 @@
 | S102 | redo-102 | 子代理自动调用与通话（无编排模式） | complete | [research/102-swarm-orchestration.md](research/102-swarm-orchestration.md) | [subsystems/102-swarm-orchestration.md](subsystems/102-swarm-orchestration.md) |
 | S103 | redo-103 | 子代理工具与 MCP 风格调用协议 | complete | [research/103-swarm-tools-mcp.md](research/103-swarm-tools-mcp.md) | [subsystems/103-swarm-tools-mcp.md](subsystems/103-swarm-tools-mcp.md) |
 | S104 | redo-104 | 子代理入口与输出顺序设计（去编排模式/流程图） | complete | [research/104-swarm-redesign.md](research/104-swarm-redesign.md) | [subsystems/104-swarm-redesign.md](subsystems/104-swarm-redesign.md) |
+| S108 | redo-108 | SW7 对话界面修复（状态栏 Stop/Retry、偏好持久化、工具轮次无上限、编辑消息按文件回退、附件与分段、行号） | complete | [research/108-sw7-conversation-fixes.md](research/108-sw7-conversation-fixes.md) | [subsystems/108-sw7-conversation-fixes.md](subsystems/108-sw7-conversation-fixes.md) |
 
-汇总（生成日期 2027-01-02）：complete 95 / partial 1 / missing 0。
+汇总（生成日期 2027-01-02）：complete 96 / partial 1 / missing 0。
+
+> 注：S108 行为手工追加；`tools/audit-coverage.mjs` 的 `DOMAINS` 尚未登记 108（非本任务 files_owned），
+> `docs/COVERAGE.md` 待其所有者补 `DOMAINS` 后运行 `node tools/audit-coverage.mjs --write --write-index` 重新生成。

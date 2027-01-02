@@ -139,6 +139,27 @@ npm test           # vitest 套件
 - 输出顺序：工具调用排在最终文本回复之前——助手文本按段持久化 `text（工具前）→ tool_call(s) → text（工具后）`，
   时间线按该顺序渲染。详见 `docs/research/102-swarm-orchestration.md`。
 
+## SW7 对话修复
+
+- **删除状态栏 Stop；Retry 仅连接异常显示**：`ConversationStatusBar` 不再渲染 `Stop`（`conversation-status-stop`）；
+  时间线错误横幅、错误行与 `chat-send-error` 的 `Retry` 只在 `isConnectionError` 命中（超时、拒绝连接、连接重置、
+  WebSocket/传输断开等）时显示；配额、速率限制、工具失败与模型错误不显示重试。
+- **删除工具调用次数上限**：引擎不再有 `MAX_TOOL_ROUNDS` 与汇总轮，每轮请求都带 `tools`，循环直到模型不再返回
+  toolCalls。
+- **保存用户选择**：模型、思考等级、上下文长度与模式经 `session_set_preferences` 持久化（并广播
+  `session_mode_changed`），重载会话后恢复。
+- **编辑历史消息并勾选回退文件**：编辑后直接替换原消息并截断后续上下文；`session_edit_message` 返回
+  `revertible_files` 时弹出 `RevertCodeFilesDialog` 勾选文件，`session_revert_files` 只回退选中的文件
+  （编辑前的 `EditMessageDialog` 二选一确认已移除）。
+- **携带图片的消息**：用户消息 `attachments` 在实时事件与重载后都会保留并规范化；`MessageBubble` 渲染图片缩略图与
+  文件芯片（`user-message-attachments`）。
+- **分段与会话结束**：被工具调用拆开的回复按顺序保留为 `<messageId>::seg:N` 段；`message_completed` 不再结束会话——
+  只有 `turn_end` / `aborted` / `idle` 结算流式文本并停止运行。
+- **行号错乱修复**：`ViewTool` 与 `ConversationFilePreview` 行号列不再换行或错位（`calc(gutter + 12px)` +
+  `whitespace-nowrap`、行 `flex items-start`）。
+
+详见 `docs/research/108-sw7-conversation-fixes.md` 与 `docs/subsystems/108-sw7-conversation-fixes.md`。
+
 ## 第十八轮变更
 
 - **模型供应商自定义请求头**：Provider 记录新增 `headers`（`Custom headers` 区域：`Header name` / `Header value` /

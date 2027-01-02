@@ -27,6 +27,7 @@ interface ConversationTimelineProps {
   loading?: boolean;
   error?: string | null;
   onRetry?: () => void;
+  onEditMessage?: (messageId: string, nextText: string) => void;
   emptyMessage?: string;
   hints?: readonly ReactNode[];   // 默认 DEFAULT_EMPTY_HINTS（10 条原版文案）
   maxVisibleToolCalls?: number;   // 默认 50（按连续工具组分别计算）
@@ -38,10 +39,11 @@ interface ConversationTimelineProps {
 
 - 加载态（`loading && messages.length === 0`）：`data-conversation-loading-surface` + `data-loading-active`，
   内部 `ConversationLoadingRow progressLabel="Resuming session"`（`data-testid="conversation-loading-row"`，无计时器）。
-- 错误态（`error && messages.length === 0`）：`data-conversation-empty-state` + `role="alert"` + 可选 `Retry`。
+- 错误态（`error && messages.length === 0`）：`data-conversation-empty-state` + `role="alert"`；`Retry` 仅当
+  `onRetry` 存在且 `isConnectionError(error)`（`./connectionError.ts`）时显示。
 - 空态：`data-conversation-empty-state` + `data-testid="conversation-empty-state"`；`CopilotMarkIcon`(48, `text-muted opacity-15`) +
   `p[data-testid="session-hint-text"]`（10 条原版提示，`animate-onboarding-word-reveal`，`animationDelay: 80ms`，动画结束固化样式）；
-  提示下标 = `sessionId` 字符码求和（原版 `Hi`，非定时轮播）；`emptyMessage` 覆盖文本；空态同时存在 `error` 时追加重试行。
+  提示下标 = `sessionId` 字符码求和（原版 `Hi`，非定时轮播）；`emptyMessage` 覆盖文本；空态同时存在 `error` 时追加重试行，同样仅在连接异常时显示 `Retry`。
 - 消息顺序：连续工具消息（`role='tool'` 或 `kind` 为 `tool_call`/`tool_result`）聚合为 `data-testid="tool-call-list"`
   的 `div.flex.flex-col`；组内超过 `maxVisibleToolCalls` 时隐藏最早的多余项，顶部显示
   `button[data-testid="tool-call-list-show-earlier"]`（`Show N earlier tool calls`）。点击后展开该组，
@@ -49,11 +51,14 @@ interface ConversationTimelineProps {
   `Showing N earlier tool calls`。
 - 行路由：`role='assistant'` 且 `kind` 为 `thought`/`reasoning`/`thinking` → `ThoughtRow`；
   `role='system'` 或 `kind` 为 `model_change`/`error` → `ModelChangeRow`；其余 → `MessageBubble`
-  （`streaming` 只传给最后一条助手消息）。
+  （`streaming` 只传给最后一条助手消息；同时透传 `attachments={message.attachments}` 与 `onEditMessage`）。
 - 流式占位：`streaming` 且最后一条消息不是助手行时，在活动列末尾渲染
   `div[data-conversation-loading-surface][data-loading-active][data-conversation-row-layout]` →
   `div.min-h-0.overflow-hidden[data-conversation-row-layout]` → `ConversationLoadingRow`（`Working`，带计时器）。
-- 有消息时的 `error` 渲染 `conversation-error-banner`；最后一条为错误且存在 `onRetry` 时显示 `Retry`。
+- 有消息时的 `error` 渲染 `conversation-error-banner`；最后一条为错误且存在 `onRetry` 时显示 `Retry`——两者都仅在
+  `isConnectionError(error)` / `isConnectionError(lastMessage.content)` 时渲染。`message_completed` 不驱动会话结束，
+  仅 `turn_end` / `idle` / `aborted` 结算流式消息并结束 running（见 `features/chats/chatEvents.ts` 与
+  `108-sw7-conversation-fixes.md`）。
 
 ### ConversationLoadingRow
 
@@ -128,6 +133,7 @@ interface ConversationLoadingIndicatorProps {
   `conversation-retry-button`、`data-conversation-empty-state`、`data-conversation-loading-surface`、`data-loading-active`、
   `data-conversation-row-layout`、`data-selection-boundary="conversation-transcript"`、`data-transcript-session-id`。
 - 校正：空态提示不是 6 秒轮播；原版按 `sessionId` 字符码求和在 10 条提示中选择，R4-03 已按原版实现并在 research 54 说明。
+- SW7 / R18 校正：`Retry` 仅连接异常；状态栏不再有 `Stop` / `Retry`（`54-conv-status.md`）。
 
 ## 4. 限制
 

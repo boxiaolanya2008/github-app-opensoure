@@ -147,6 +147,29 @@ The conversation timeline (`frontend/src/features/conversation/`) reproduces the
   `text (before tools) → tool_call(s) → text (after tools)`, and the timeline renders them in that order.
 - See `docs/research/102-swarm-orchestration.md`.
 
+## SW7 conversation fixes
+
+- **Status bar Stop removed; Retry only on connection errors**: `ConversationStatusBar` no longer renders a `Stop`
+  button (`conversation-status-stop`), and `Retry` shows only when `isConnectionError` matches (timeout, refused,
+  reset, WebSocket/transport lost, …) in the timeline error banner, the error row and `chat-send-error`; quota, rate
+  limit, tool and model errors show no retry.
+- **Tool round cap removed**: the engine no longer has `MAX_TOOL_ROUNDS` or a summary round; every request carries
+  `tools` and the loop runs until the model returns no tool calls.
+- **Session preferences persisted**: model, reasoning effort, context window and mode are written through
+  `session_set_preferences` (with `session_mode_changed` broadcast) and restored when the session reloads.
+- **Inline edit with per-file revert**: editing a user message replaces it and truncates the following context
+  immediately; when `session_edit_message` returns `revertible_files`, `RevertCodeFilesDialog` lets you pick files
+  and `session_revert_files` reverts only those (the `EditMessageDialog` pre-confirm is gone).
+- **Message attachments**: user message `attachments` are normalized and kept across reloads and live events;
+  `MessageBubble` renders image thumbnails and file chips (`user-message-attachments`).
+- **Text segments and turn ending**: reply text split by tool calls is kept as ordered segments
+  (`<messageId>::seg:N`); `message_completed` no longer ends the session — only `turn_end` / `aborted` / `idle`
+  settle streaming text and stop the run.
+- **Line-number gutter fix**: `ViewTool` and `ConversationFilePreview` gutters no longer wrap or drift
+  (`calc(gutter + 12px)` + `whitespace-nowrap`, `flex items-start`).
+
+See `docs/research/108-sw7-conversation-fixes.md` and `docs/subsystems/108-sw7-conversation-fixes.md`.
+
 ## Round 18 changes
 
 - **Model provider custom headers**: provider records carry `headers` (name / value rows edited in the `Custom headers`

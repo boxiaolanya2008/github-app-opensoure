@@ -1,6 +1,83 @@
-# SPEC — 宣传片制作子系统（Promo Video）
+# SPEC — SW7 对话界面修复（2027-01-02，已批准并合并）＋宣传片制作子系统（Promo Video）
 
-> 对应 [PLAN.md](PLAN.md)；上一版规格归档于 [SPEC-v3-archive.md](SPEC-v3-archive.md)。
+> **当前生效的规格是下面的「SW7 对话界面修复」段落**（2027-01-02 批准并合并到 master，commit `b3ef3cb..3dc7016`）。
+> 其后的「§1–§8 宣传片制作子系统（Promo Video）」是更早的规格，原文保留作为历史记录。
+> 对应计划见 [PLAN.md](PLAN.md)；上一版规格归档于 [SPEC-v3-archive.md](SPEC-v3-archive.md)。
+> SW7 子系统登记：[docs/subsystems/108-sw7-conversation-fixes.md](subsystems/108-sw7-conversation-fixes.md)；
+> 调研：[docs/research/108-sw7-conversation-fixes.md](research/108-sw7-conversation-fixes.md)。
+
+## SW7 对话界面修复（2027-01-02）
+
+### §A 需求（7 项 + 行号）
+
+1. 状态栏不渲染 `Stop`（`conversation-status-stop` 移除）；`onStop` 仅为兼容 prop。
+2. `Retry` 仅在连接异常时显示：时间线空态/错误横幅/最后错误行、`ConversationErrorRow`、`chat-send-error`；
+   判定函数 `isConnectionError(text)`。
+3. 模型 / 思考等级 / 上下文 / 模式选择写入 `session_set_preferences`，重载后从会话记录恢复。
+4. 工具循环无轮次上限：引擎每轮请求带 `tools`，直到 `toolCalls.length === 0`（或取消/失败/销毁）。
+5. 编辑历史消息直接替换原消息并截断后续上下文；`revertible_files` 非空时弹 `RevertCodeFilesDialog` 勾选文件，
+   `session_revert_files` 按 `files` 回退。
+6. 附件：`ConversationAttachment`（`dataUrl`/`mime`/`thumbnail` 新增）；`MessageBubble` 渲染图片缩略图与文件芯片；
+   `chatEvents` 规范化旧字段 `filename`/`mime_type`/`data_url`/`images`/`files`。
+7. 分段与结束语义：同 `messageId` 在工具行/非助手文本行后续写拆 `<messageId>::seg:N`；`message_completed` 不设
+   `running:false`；仅 `status` 事件 `turn_end`/`aborted`/`idle` 结算（`cancelled`/`error`/`interrupted:true` → `interrupted`）。
+8. 行号：`ViewTool` 行号列 `calc(gutter + 12px)` + `whitespace-nowrap`、行 `flex items-start`；
+   `ConversationFilePreview` 行号列与行号 `whitespace-nowrap`。
+
+### §B 接口契约
+
+- `frontend/src/features/conversation/connectionError.ts`
+  - `CONNECTION_ERROR_PATTERN`：`ETIMEDOUT|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ENETUNREACH|ECONNABORTED|EPIPE|ECONN|timed out|error sending request|connection (?:error|closed|refused|reset|lost)|client error (\(Connect\))|WebSocket connection lost|WebSocket transport|transport unavailable|Failed to connect to|socket hang up|network error|fetch failed`（不区分大小写）。
+  - `isConnectionError(text: string | null | undefined): boolean`：非字符串或空白 → `false`。
+- `ConversationStatusBarProps`：新增 `selectedModelId`、`sessionId`、`sessionTitle`、`mode`、`modeLabel`、`running`、
+  `models`、`reasoningEffort`、`effortOptions`、`contextWindow`、`contextWindowOptions`、`onSelectModel`、
+  `onSelectEffort`、`onSelectContextWindow`、`onModeChange`、`modes`、`persistMode`、`onOpenToolPermissions`、
+  `onOpenModelSettings`；`onStop`、`onRetry` 仅兼容保留，不渲染按钮。
+- `ConversationTimelineProps` 新增 `onEditMessage?: (messageId, nextText) => void`；`MessageBubbleProps` 新增
+  `attachments?: ConversationAttachment[]` 与 `onEditMessage`。
+- `SESSION_COMMANDS`：`setSessionPreferences = 'session_set_preferences'`、`editMessage = 'session_edit_message'`、
+  `revertMessageFiles = 'session_revert_files'`；`SESSION_PENDING_REVERT_KV_KEY = 'sessions:pending-revert'`；
+  `SESSION_EVENTS.modeChanged = 'session_mode_changed'`。
+- `SetSessionPreferencesParams` / `UpdateSessionParams`：`model|model_id|modelId`、`reasoningEffort|reasoning_effort`、
+  `contextWindow|context_window`、`mode|currentMode|current_mode|session_mode`；响应 `{ session_id, session }`；
+  广播 `session_updated`，带 `mode` 时额外广播 `session_mode_changed`。
+- `session_edit_message` 参数 `{ session_id, message_id, text|content, revertCode?, restart?, model_id|model }`；
+  响应 `EditSessionMessageResponse`：`{ session_id, message_id, text, session, removed_message_ids, reverted_files,
+  revertible_files: RevertibleFile[], warnings, restarted, run_id?, user_message_id?, assistant_message_id? }`。
+  默认 `revertCode` 不传时不改文件，`revertible_files` 列出 trailing 文件工具操作目标并把完整目标暂存 `sessions:pending-revert`。
+- `session_revert_files` 参数 `{ session_id, message_id?, files: string[] }`；响应 `{ session_id, reverted_files, warnings }`；
+  目标来自 `message_id` 之后 trailing 消息，省略 `message_id` 覆盖整个会话；trailing 已删除时使用暂存；
+  未匹配路径警告 `<path>: no file operation recorded`。
+- `frontend/src/stores/sessionStore.ts`：`setSessionPreferences(sessionId, { modelId?, mode?, reasoningEffort?, contextWindow? })`
+  （乐观更新，失败回滚并抛出）；`editMessage(...)` 返回 `{ ok, revertedFiles, revertibleFiles, warnings, restarted, removedMessageIds, session }`
+  或 `{ ok: false, error }`；`revertFiles(sessionId, files)` 返回 `{ ok, revertedFiles, warnings }` 或 `{ ok:false, error }`。
+- `RevertCodeFilesDialog`：`{ open, files: string[], busy?, onOpenChange, onConfirm(selectedFiles: string[]) }`；
+  testid `revert-code-files-dialog` / `-list` / `revert-code-file-checkbox` / `-cancel` / `-confirm`；
+  默认全不选，`selected.length === 0 || busy` 时确认禁用；`busy` 时禁止关闭。
+- `MessageBubble` 附件：`user-message-attachments` / `user-message-attachment-image` / `user-message-attachment-chip`；
+  图片 src 依次取 `thumbnail`、`dataUrl`、`url`、或 data/http/blob 路径；其余渲染为名称芯片。
+- `MessageBubble` inline 编辑 testid：`user-message-edit-button`、`user-message-edit`、`user-message-edit-input`、
+  `user-message-edit-save`、`user-message-edit-cancel`；Enter / Ctrl/Cmd+Enter 保存，Esc 取消；双击气泡进入编辑。
+- 引擎：`backend/src/engine/index.ts` 无 `MAX_TOOL_ROUNDS` / `TOOL_ROUND_LIMIT_SUMMARY_INSTRUCTION`，循环 `for (;;)`；
+  引擎事件 `user_message` 携带 `attachments ?? []`，用户消息记录持久化 `attachments`；模型输入用 `collectModelAttachments`。
+
+### §C 验收
+
+- 相关测试通过：`tests/sw7-message-attachments.test.ts`（15）、`tests/sw7-line-numbers.test.ts`（4）、
+  `tests/round18-remove-retry.test.ts`、`tests/round18-edit-backend.test.ts`、`tests/round18-edit-ui.test.ts`、
+  `tests/round18-edit-message.test.ts`、`tests/round10-session-prefs.test.ts`、`tests/sw4-swarm-errors.test.ts`、
+  `tests/s18-swarm-mcp-docs.test.ts`。
+- 非连接错误（配额 `Monthly AI credits exhausted`、`Rate limit reached`、工具失败、模型非法响应）不显示任何 Retry。
+- 编辑消息后：原消息被替换、其后消息与上下文被删除、会话重新运行；`revertible_files` 非空时弹窗只回退勾选文件。
+- 携带 `attachments` 的用户消息在发送后与重载后均显示图片缩略图 / 文件芯片。
+- 工具调用多轮结束后文本按 `text → tool → text → tool → text` 顺序完整显示且不误判会话结束。
+- 文档无残留旧描述；`docs/INDEX.md` 含 S108 行；CHANGELOG 顶部为 `## [3.15.0] - 2027-01-02`。
+
+---
+
+# SPEC（历史）— 宣传片制作子系统（Promo Video）
+
+> 对应 [PLAN.md](PLAN.md)；上一版规格归档于 [SPEC-v3-archive.md](SPEC-v3-archive.md)。以下 §1–§8 为 2026-12-30 原文，当前不再作为生效规格。
 
 ## §1 入口与参数
 

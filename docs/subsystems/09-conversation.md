@@ -25,6 +25,8 @@
 | `ModelChangeRow.tsx` | `ModelChangeRow`, `ModelChangeRowProps` | 系统/模型变更行 |
 | `MarkdownLite.tsx` | `MarkdownLite`, `MarkdownLiteProps` | 安全 markdown 渲染（段落/标题/列表/引用/代码块/行内样式/安全链接） |
 | `conversationApi.ts` | `loadSessionDetail`, `applySessionEvent`, `normalizeConversationMessage(s)`, `sortMessages`, `SessionDetail`, `AppliedSessionEvent` | RPC 容错加载与事件归约 |
+| `connectionError.ts` | `CONNECTION_ERROR_PATTERN`, `isConnectionError` | 连接类错误判定（SW7：`Retry` 仅连接异常显示） |
+| `RevertCodeFilesDialog.tsx` | `RevertCodeFilesDialog`, `RevertCodeFilesDialogProps` | 编辑消息后按文件勾选回退（SW7，`revert-code-files-dialog`） |
 | `format.ts` | `formatTimestamp`, `formatFullTimestamp`, `formatThoughtDuration`, `formatDurationMs`, `truncateCommand`, `capitalizeFirst`, `formatModelName` | 时间/思考时长/工具标签格式化 |
 | `icons.tsx` | `ThoughtBalloonIcon`, `TerminalIcon`, `FileIcon`, `SearchIcon`, `ToolIcon`, `ChevronRightIcon`, `CopyIcon`, `ArrowDownIcon`, `ModelIcon` | 内联 SVG 图标（`currentColor`） |
 | `types.ts` | `ConversationMessage`, `ConversationRole`, `ConversationMessageKind`, `ConversationSessionSummary`, `ConversationSessionEvent` | 前端领域类型 |
@@ -38,7 +40,7 @@
 - 滚动：接近底部（<48px）时新消息自动吸底；离开底部显示 `aria-label="Scroll to bottom"` 按钮；滚动容器带 `data-testid="conversation-body"` 与 `data-viewport-at-bottom`，末尾含 `conversation-bottom-spacer`（height 184）为覆盖式 composer 预留高度。
 - 顶部标题栏（`data-testid="conversation-header"`）：左侧会话标题（`text-body-medium font-medium text-default`）；右侧 `conversation-header-actions` 含
   `Run` 按钮（原版 `DEFAULT_SMALL_BUTTON_CLASS` + `PlayIcon`）与 `Toggle panel` 按钮（`GHOST_ICON_BUTTON_CLASS` + `SidebarPanelIcon`，读写 `uiStore.rightPanel`）。
-- 底部 composer 区（`data-testid="conversation-composer-area"`）：`MessageComposer`（`surface="chat"`、`showFooter={false}`、`placeholder="Steer this session…"`（U+2026）、`mode` 受控、`models={composerModels}`、`busy={running}`、`onStop` 调 `abortRun`、`onSend` 调 `sendMessage`）；无模型时输入框上方显示 `chat-no-provider-notice`（`Open Settings → Model providers`）；发送失败显示 `chat-send-error`（`Retry`，模型配置错误时附打开设置按钮）；输入框下方右对齐状态行显示 `${sessionId}/${modelLabel}`、`MODE_LABELS[mode]` 与状态圆点（运行中 `border-success-emphasis`，否则 `border-muted`）。
+- 底部 composer 区（`data-testid="conversation-composer-area"`）：`MessageComposer`（`surface="chat"`、`showFooter={false}`、`placeholder="Steer this session…"`（U+2026）、`mode` 受控、`models={composerModels}`、`busy={running}`、`onStop` 调 `abortRun`、`onSend` 调 `sendMessage`）；无模型时输入框上方显示 `chat-no-provider-notice`（`Open Settings → Model providers`）；发送失败显示 `chat-send-error`（仅 `isConnectionError(sendError)` 时显示 `Retry`/`chat-retry-send`，模型配置错误时附 `chat-error-open-settings`）；输入框下方是 `ConversationStatusBar`（SW7 起不再渲染 `Stop`/`Retry` 按钮，见 `54-conv-status.md`），传入 `selectedModelId`、`reasoningEffort`、`contextWindow`、`running`、`onSelectModel`/`onSelectEffort`/`onSelectContextWindow`/`onModeChange`；选择通过 `sessionActions.setSessionPreferences` 持久化（模型、思考等级、上下文长度、模式），加载后从会话记录恢复；编辑消息产生的回退警告显示在 `edit-message-revert-warnings`，可回退文件列表打开 `RevertCodeFilesDialog` 并通过 `sessionActions.revertFiles`（`session_revert_files`）按文件回退。
 - 顶部 `Run` 按钮当前绑定 `scrollToBottom('smooth')`；右侧 `RightPanelToggle` 打开 changes 面板。
 
 ## 3. 组件契约
@@ -53,6 +55,7 @@ interface ConversationTimelineProps {
   loading?: boolean;
   error?: string | null;
   onRetry?: () => void;
+  onEditMessage?: (messageId: string, nextText: string) => void;
   emptyMessage?: string;          // 覆盖空态提示文案
   hints?: readonly ReactNode[];   // 默认 DEFAULT_EMPTY_HINTS（10 条原版池畔提示）
   maxVisibleToolCalls?: number;   // 默认 50
@@ -60,12 +63,12 @@ interface ConversationTimelineProps {
 }
 ```
 
-- `ConversationMessage` 必填 `{ id, role, content }`，可选 `kind/toolName/toolCallId/arguments/result/success/status/modelId/createdAt/durationMs/thoughtMs/startedAt/completedAt/sessionId`；与 `{id, role, content, kind?, toolName?, createdAt}[]` 兼容。
+- `ConversationMessage` 必填 `{ id, role, content }`，可选 `kind/toolName/toolCallId/arguments/result/success/status/modelId/createdAt/durationMs/thoughtMs/startedAt/completedAt/sessionId/attachments`；与 `{id, role, content, kind?, toolName?, createdAt}[]` 兼容。
 - 工具调用超过 `maxVisibleToolCalls` 时隐藏最早的多余工具行，顶部显示 `Show N earlier tool calls`（`data-testid="tool-call-list-show-earlier"`）；点击展开全部并写入 `aria-live="polite"` 公告 `Showing N earlier tool calls`。
 - 三态：
   - `loading && messages.length === 0` → `data-conversation-loading-surface`，spinner + `Resuming session`（`data-testid="conversation-loading-row"`）。
-  - `error && messages.length === 0` → `data-conversation-empty-state` + `role="alert"` + 可选 `Retry` 按钮（`onRetry`）。
-  - 非加载且无消息 → `data-conversation-empty-state`：`CopilotMarkIcon`（48，`text-muted opacity-15`）+ `p[data-testid="session-hint-text"]` 轮播原版 10 条池畔提示（`DEFAULT_EMPTY_HINTS`，每 6 秒切换，含 `<code>/</code>` 与 `<code>@</code>`）；有 `error` 时在下方追加 `role="alert"` 重试行。
+  - `error && messages.length === 0` → `data-conversation-empty-state` + `role="alert"` + 可选 `Retry` 按钮（`onRetry` 存在且 `isConnectionError(error)`）。
+  - 非加载且无消息 → `data-conversation-empty-state`：`CopilotMarkIcon`（48，`text-muted opacity-15`）+ `p[data-testid="session-hint-text"]`（`DEFAULT_EMPTY_HINTS` 10 条池畔提示，按下标 `sessionId` 字符码求和选取，不轮播，含 `<code>/</code>` 与 `<code>@</code>`）；有 `error` 时在下方追加 `role="alert"` 重试行（同样仅连接异常显示 `Retry`）。
 - 行路由规则：`role === 'tool'` 或 `kind` 为 `tool_call`/`tool_result` → `ToolCallRow`；`role === 'assistant'` 且 `kind` 为 `thought`/`reasoning`/`thinking` → `ThoughtRow`；`role === 'system'` 或 `kind` 为 `model_change`/`error` → `ModelChangeRow`（传 `kind`）；其余 → `MessageBubble`。
 - 时间线根容器：`w-full pt-[10px] pb-6`、`data-selection-boundary="conversation-transcript"`、`data-transcript-session-id`；行容器 `pr-6 pb-4 pl-5[data-conversation-row-layout]`；消息列 `data-conversation-recent-activity` + `data-testid="conversation-recent-activity"` + `data-streaming-recent`。
 
@@ -80,9 +83,13 @@ interface MessageBubbleProps {
   streaming?: boolean;
   status?: string;
   className?: string;
+  attachments?: ConversationAttachment[];
+  onEditMessage?: (messageId: string, nextText: string) => void;
 }
 ```
 
+- 用户消息附件（SW7）：正文下方 `user-message-attachments`；图片 `user-message-attachment-image`（`size-16` 缩略图），其余 `user-message-attachment-chip`；pending 消息也渲染。详见 `54-conv-message-bubble.md`。
+- 用户消息编辑（SW7）：操作行 `user-message-edit-button` 进入气泡内 textarea（`user-message-edit-input` / `user-message-edit-save` / `user-message-edit-cancel`），Enter 或 Ctrl/Cmd+Enter 保存，Esc 取消；保存触发 `onEditMessage(messageId, nextText)`，由页面调用 `session_edit_message` 并直接替换原消息、截断后续上下文。
 - 用户：`group/message my-2 flex w-full justify-end` 行，内层 `w-fit min-w-0 max-w-full`，气泡 class 逐字来自原版 `vO`：
   `w-fit max-w-full text-body-medium font-normal rounded-large ml-auto bg-muted text-default [--inline-code-background:var(--background-color-neutral-muted)] px-3 py-2.5`，
   属性 `data-user-message-bubble=""`、`data-markdown-compact=""`、`data-selectable="true"`；`data-testid="user-message-actions"` 按原版 `Hhe` 在悬停/聚焦行时淡入（`group-hover/message` + `group-focus-within/message`，`pointer-events-none opacity-0`），内含 `span.relative.inline-flex.items-center.gap-1`，等待中（`status="pending"`）在 `right-full mr-2` 显示 `Pending`，否则显示 `Sent` 上下文时间戳；复制按钮 `aria-label="Copy user message"`、`description="Copy"`、复制后 `title="Copied"`。
@@ -205,11 +212,22 @@ interface ModelChangeRowProps {
 ## 9. v3 功能补全与 T13 对齐
 
 - 工具调用卡片（`ToolCallRow.tsx`）：头部显示工具图标、原版词汇标签、`data-testid="tool-call-status"` 状态（Running 带 spinner / Completed / Failed / Cancelled）、时间与展开箭头；按原版分派 `bash-tool-call` / `view-tool-call` / `edit-tool-call` / `search-tool-call` / `generic-tool-call`；展开后显示工具名（`font-mono`）、bash `$ ` 命令或参数 JSON（`tool-call-arguments`）、输出/错误（`tool-call-result` / `tool-call-error`，红色）；失败时自动展开并显示 `tool-call-error-preview`；结果形状兼容字符串、`{ output | content | text | result }` 与 `{ ok, output, error }`（`backend/src/agent/tools.ts` 的 `ToolExecutionResult`）。
-- 空态（`ConversationTimeline`）：`CopilotMarkIcon` + `session-hint-text` 轮播 `DEFAULT_EMPTY_HINTS`（原版 `ChatSessionShell` 10 条池畔提示，每 6 秒切换）；`emptyMessage` 可覆盖提示文本，`hints` 可替换提示列表。
-- 错误与重试：有消息时 `error` 渲染为 `conversation-error-banner`（带 `conversation-retry-button`）；最后一条为错误行时也在其下显示 Retry；空态错误保留原 Retry 按钮。
+- 空态（`ConversationTimeline`）：`CopilotMarkIcon` + `session-hint-text`（`DEFAULT_EMPTY_HINTS` 10 条池畔提示，按下标 `sessionId` 字符码求和选取，不轮播）；`emptyMessage` 可覆盖提示文本，`hints` 可替换提示列表。
+- 错误与重试：有消息时 `error` 渲染为 `conversation-error-banner`（连接异常时带 `conversation-retry-button`）；最后一条为错误行时也在其下显示 `Retry`（仅 `isConnectionError`）；空态错误同样仅连接异常保留 `Retry`（SW7 / PR #681）。状态栏不再渲染 `Stop`/`Retry`（`54-conv-status.md`）。
 - `MessageBubble`：助手流式且内容为空显示 `Working`（`assistant-message-pending`）；`status` 为 `error`/`failed` 时正文红色；`interrupted`/`cancelled` 且已有内容时显示 `Incomplete response`（`assistant-message-interrupted`）；用户 `status="pending"` 显示 `Pending`；用户/助手时间戳与复制按钮悬停淡入。
 - `ThoughtRow`：进行中折叠显示 `·` + 首行摘要；触发按钮带 `data-disclosure-row-button`。
 - `ModelChangeRow`：`model-change-notice` / `system-error-row` / `system-notice-row`；`applySessionEvent` 的 `session.model_change` 覆盖原版 `tCe` 全部分支。
 - `applySessionEvent` 兼容两套事件名与平铺/`data` 包裹负载：`message_delta` ≡ `assistant.message_delta`、`message_completed` ≡ `assistant.message`、`tool_call` ≡ `tool.execution_start`、`tool_result` ≡ `tool.execution_complete`（支持 `ok`/`success`/`error` 推断状态）、`status`（working/running/streaming → streaming；idle/completed/done/error/interrupted/cancelled → 结算并停止流式）、`error` ≡ `session.error`；`turn_end` 结算 running 工具为 complete。
 - 无假消息/演示数据：本 feature 不内置任何会话或工具结果；消息与工具事件全部来自 `list_session_messages` / `get_session_messages` 与 `session_event`。
-- 页面集成（`ChatDetailPage`）：`ConversationTimeline` 传入 `messages`、`streaming={running}`、`sessionId`、`loading`、`error={messagesError}`、`onRetry={handleRetryLoad}`。
+- 页面集成（`ChatDetailPage`）：`ConversationTimeline` 传入 `messages`、`streaming={running}`、`sessionId`、`loading`、`error={messagesError}`、`onRetry={handleRetryLoad}`、`onEditMessage={handleEditMessage}`。
+
+## 10. SW7 对话界面修复（2026-01-02，已合并）
+
+详见 [108-sw7-conversation-fixes.md](108-sw7-conversation-fixes.md) 与 `docs/research/108-sw7-conversation-fixes.md`。本章只列与 S09 直接相关的变化：
+
+- 状态栏删除 `Stop` 按钮；时间线错误横幅 / 最后一条错误行 / 空态错误行的 `Retry` 仅在 `isConnectionError` 时显示（`connectionError.ts`，PR #681 / issue #682）。
+- 消息流（`frontend/src/features/chats/chatEvents.ts`）：`normalizeStoredMessages` 与 `user_message` 事件规范化 `attachments`（旧字段 `filename`/`mime_type`/`data_url`/`images`/`files` 兼容）；同一 `messageId` 在工具行或非助手文本行后续写拆为 `<messageId>::seg:N`；`message_completed` 不再结束会话，仅 `turn_end`/`aborted`/`idle` 结算流式消息并结束 running（PR #686 / issue #685）。
+- 用户消息附件在 `MessageBubble` 渲染（`user-message-attachments` / `user-message-attachment-image` / `user-message-attachment-chip`），`ConversationTimeline` 透传 `attachments`。
+- 编辑历史消息：`MessageBubble` inline 编辑 → `sessionStore.editMessage` 调 `session_edit_message`；响应 `revertible_files` 非空时页面打开 `RevertCodeFilesDialog`，用户勾选后 `sessionStore.revertFiles` 调 `session_revert_files` 按文件回退；页面不再渲染 `EditMessageDialog`（PR #683 / #687 / #688，issue #684 / #689）。
+- 模型 / 思考等级 / 上下文长度 / 模式通过 `sessionActions.setSessionPreferences` 写入 `session_set_preferences` 并在重载后从会话记录恢复。
+- 行号错乱：`ViewTool` 行号列 `calc(gutter + 12px)` + `whitespace-nowrap`、行 `flex items-start`；`ConversationFilePreview` 行号列 `whitespace-nowrap`（commit 5fc2f88 / 3dc7016，`tests/sw7-line-numbers.test.ts`）。
