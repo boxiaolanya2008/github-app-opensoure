@@ -29,8 +29,11 @@ export interface ConversationAttachment {
   filename?: string;
   path?: string;
   mimeType?: string;
+  mime?: string;
+  dataUrl?: string;
   size?: number;
   url?: string;
+  thumbnail?: string;
   kind?: string;
 }
 

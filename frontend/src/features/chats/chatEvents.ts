@@ -1,4 +1,9 @@
-import type { ConversationMessage, ConversationMessageKind, ConversationRole } from '@/features/conversation';
+import type {
+  ConversationAttachment,
+  ConversationMessage,
+  ConversationMessageKind,
+  ConversationRole,
+} from '@/features/conversation';
 
 export type ChatMessage = ConversationMessage;
 
@@ -125,6 +130,57 @@ function normalizeStoredContent(value: unknown): string {
   }
 }
 
+function normalizeAttachmentEntry(entry: unknown): ConversationAttachment | undefined {
+  if (typeof entry === 'string' && entry.length > 0) {
+    return /^data:image\//i.test(entry) ? { dataUrl: entry, kind: 'image' } : { name: entry };
+  }
+  if (!isRecord(entry)) return undefined;
+  const attachment: ConversationAttachment = {};
+  const id = readString(entry, ['id', 'attachmentId', 'attachment_id']);
+  if (id) attachment.id = id;
+  const name = readString(entry, ['name', 'filename', 'fileName', 'file_name', 'title']);
+  if (name) attachment.name = name;
+  const filename = readString(entry, ['filename', 'fileName', 'file_name']);
+  if (filename) attachment.filename = filename;
+  const path = readString(entry, ['path', 'filePath', 'file_path']);
+  if (path) attachment.path = path;
+  const mimeType = readString(entry, ['mimeType', 'mime_type', 'mime', 'contentType', 'content_type']);
+  if (mimeType) attachment.mimeType = mimeType;
+  const dataUrl = readString(entry, ['dataUrl', 'data_url', 'data']);
+  if (dataUrl) attachment.dataUrl = dataUrl;
+  const url = readString(entry, ['url', 'uri']);
+  if (url) attachment.url = url;
+  const thumbnail = readString(entry, ['thumbnail']);
+  if (thumbnail) attachment.thumbnail = thumbnail;
+  const size = readNumber(entry, ['size', 'sizeBytes', 'size_bytes']);
+  if (size !== undefined) attachment.size = size;
+  const kind = readString(entry, ['kind', 'type']);
+  if (kind) attachment.kind = kind;
+  if (!attachment.path && url) attachment.path = url;
+  if (!attachment.dataUrl && url && /^data:image\//i.test(url)) {
+    attachment.dataUrl = url;
+    attachment.kind = attachment.kind ?? 'image';
+  }
+  if (!attachment.mimeType && attachment.dataUrl) {
+    const match = /^data:([^;,]+)/i.exec(attachment.dataUrl);
+    if (match) attachment.mimeType = match[1];
+  }
+  if (!attachment.kind && attachment.mimeType?.toLowerCase().startsWith('image/')) attachment.kind = 'image';
+  return Object.keys(attachment).length > 0 ? attachment : undefined;
+}
+
+function normalizeAttachmentList(...values: unknown[]): ConversationAttachment[] | undefined {
+  const result: ConversationAttachment[] = [];
+  values.forEach((value) => {
+    if (!Array.isArray(value)) return;
+    value.forEach((entry) => {
+      const normalized = normalizeAttachmentEntry(entry);
+      if (normalized) result.push(normalized);
+    });
+  });
+  return result.length > 0 ? result : undefined;
+}
+
 export function normalizeStoredMessages(payload: unknown, sessionId: string): ChatMessage[] {
   const list = Array.isArray(payload)
     ? payload
@@ -174,6 +230,8 @@ export function normalizeStoredMessages(payload: unknown, sessionId: string): Ch
     if (startedAt) message.startedAt = startedAt;
     const completedAt = readString(raw, ['completedAt', 'completed_at']);
     if (completedAt) message.completedAt = completedAt;
+    const attachments = normalizeAttachmentList(raw.attachments, raw.images, raw.files);
+    if (attachments) message.attachments = attachments;
     if (kind === 'thought' || kind === 'reasoning' || kind === 'thinking') {
       message.isThought = true;
       message.isReasoning = true;
@@ -225,10 +283,18 @@ function segmentIndices(messages: ChatMessage[], messageId: string): number[] {
   return indices;
 }
 
-function hasToolAfter(messages: ChatMessage[], index: number): boolean {
+function isToolRow(message: ChatMessage): boolean {
+  return message.role === 'tool' || message.kind === 'tool_call' || message.kind === 'tool_result';
+}
+
+function hasBoundaryAfter(messages: ChatMessage[], index: number, messageId: string): boolean {
   for (let cursor = index + 1; cursor < messages.length; cursor += 1) {
     const message = messages[cursor];
-    if (message.role === 'tool' || message.kind === 'tool_call' || message.kind === 'tool_result') return true;
+    if (isToolRow(message)) return true;
+    if (message.role !== 'assistant') return true;
+    if (!isAssistantTextSegment(message, messageId) && message.kind !== 'reasoning' && message.kind !== 'thought') {
+      return true;
+    }
   }
   return false;
 }
@@ -249,7 +315,7 @@ function resolveTextSegmentId(messages: ChatMessage[], messageId: string): strin
   const indices = segmentIndices(messages, messageId);
   if (indices.length === 0) return messageId;
   const lastIndex = indices[indices.length - 1];
-  if (!hasToolAfter(messages, lastIndex)) return messages[lastIndex].id;
+  if (!hasBoundaryAfter(messages, lastIndex, messageId)) return messages[lastIndex].id;
   return nextTextSegmentId(messages, messageId);
 }
 
@@ -303,7 +369,7 @@ function completeAssistantText(
       break;
     }
   }
-  if (hasToolAfter(messages, lastIndex)) {
+  if (hasBoundaryAfter(messages, lastIndex, messageId)) {
     const extra =
       cumulative && last.content.length > 0 && tail.startsWith(last.content)
         ? tail.slice(last.content.length)
@@ -561,15 +627,20 @@ export function applyChatEvent(messages: ChatMessage[], sessionId: string, event
     case 'user_message': {
       const messageId = readString(data, ['messageId', 'message_id']) ?? `user:${eventId}`;
       const content = readString(data, ['content', 'text']) ?? '';
-      const next = upsertMessage(messages, messageId, (existing) => ({
-        ...(existing ?? { id: messageId, role: 'user', content: '', kind: 'text' }),
-        role: 'user',
-        content,
-        kind: 'text',
-        status: 'complete',
-        sessionId,
-        createdAt: existing?.createdAt ?? timestamp,
-      }));
+      const attachments = normalizeAttachmentList(data.attachments, data.images, data.files);
+      const next = upsertMessage(messages, messageId, (existing) => {
+        const merged = attachments ?? existing?.attachments;
+        return {
+          ...(existing ?? { id: messageId, role: 'user', content: '', kind: 'text' }),
+          role: 'user',
+          content,
+          kind: 'text',
+          status: 'complete',
+          sessionId,
+          ...(merged && merged.length > 0 ? { attachments: merged } : {}),
+          createdAt: existing?.createdAt ?? timestamp,
+        };
+      });
       return { messages: next, running: true };
     }
     case 'message_delta': {
@@ -811,11 +882,12 @@ export function applyChatEvent(messages: ChatMessage[], sessionId: string, event
       return { messages: next };
     }
     case 'status': {
-      if (phase === 'turn_start' || phase === 'turn_end') {
+      if (phase === 'turn_start') {
         return { running: true };
       }
-      if (phase === 'aborted' || phase === 'idle') {
-        const interrupted = data.interrupted === true || phase === 'aborted';
+      if (phase === 'turn_end' || phase === 'aborted' || phase === 'idle') {
+        const interrupted =
+          data.interrupted === true || phase === 'aborted' || data.turnState === 'cancelled' || data.turnState === 'error';
         const settled = messages.map((message) => {
           if (message.status !== 'streaming' && !message.streaming) return message;
           return {
