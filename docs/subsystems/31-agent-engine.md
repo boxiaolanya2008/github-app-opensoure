@@ -8,7 +8,7 @@
 
 - 驱动真实 LLM 流式回复（OpenAI 兼容 `/chat/completions` 与 Anthropic `/v1/messages`，均 `stream: true`），
   按原版 `session_event` 信封推送用户消息、回合开始、工具调用、流式增量、最终消息、回合结束、空闲/中止/错误事件。
-- 多轮工具调用循环（最多 12 轮）：执行工作区工具并把结果作为 tool 消息回传模型，直到模型给出最终回答。
+- 多轮工具调用循环（无轮次上限）：执行工作区工具并把结果作为 tool 消息回传模型，直到模型不再返回 toolCalls（或取消/失败/销毁）。
 - 将 user / assistant / tool / error 消息持久化到 SQLite `records`（collection `messages`），供会话域读取。
 - 提供模型目录查询、取消、状态查询与随服务关闭释放运行的能力；不注册 RPC 命令，不改 `sessions` 集合。
 
@@ -113,7 +113,7 @@ createAgentEngine(deps: {
   `records.workspaces.path` → 会话 `cwd`；路径越界/符号链接逃逸一律拒绝。
 - 历史：读取该会话已完成的 user / assistant text 消息（最多 40 条）+ system prompt，system prompt 附带 `Workspace root` 或
   “无工作区则工具不可用”的说明。
-- 轮次：最多 `MAX_TOOL_ROUNDS = 12` 轮工具调用；用完后追加一次不带 `tools` 的最终 `streamChat` 调用（提示已到上限、不再调用工具、直接汇总），结果写入 assistant 消息并正常完成（`turn_end` + `session.idle` + `completed`）；仅当这次最终调用本身失败才 `failRun`。
+- 轮次：工具调用无轮次上限（`for (;;)`，原 `MAX_TOOL_ROUNDS` 已移除）；每轮请求都带 `tools`，直到模型返回 `toolCalls.length === 0` 时正常完成（`turn_end` + `session.idle` + `completed`），取消/失败/销毁时退出循环。
 
 ## 6. 与 bundle 的边界
 

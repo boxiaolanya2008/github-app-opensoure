@@ -89,7 +89,8 @@ vi.mock('../backend/src/engine/llmClient', () => ({
   },
 }));
 
-const { createAgentEngine, MAX_TOOL_ROUNDS } = await import('../backend/src/engine/index');
+const engineModule = await import('../backend/src/engine/index');
+const { createAgentEngine } = engineModule;
 const { createSwarmBridge, SWARM_AGENT_COLLECTION, SWARM_EVENTS } = await import('../backend/src/swarm/bridge');
 const { createSwarmManager } = await import('../backend/src/swarm/manager');
 const { SWARM_MAIN_PROMPT, SWARM_SUBAGENT_PROMPT } = await import('../shared/src/domain/prompts');
@@ -142,9 +143,11 @@ beforeEach(() => {
   clock = 0;
 });
 
-describe('SW4 engine final summary after the tool round limit', () => {
-  it('makes one tools-free final streamChat call and completes normally when tool rounds are exhausted', async () => {
-    for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
+describe('SW4 engine tool loop has no round limit', () => {
+  it('removes the MAX_TOOL_ROUNDS cap and keeps calling tools until the model returns no tool calls', async () => {
+    expect('MAX_TOOL_ROUNDS' in engineModule).toBe(false);
+    const rounds = 20;
+    for (let round = 0; round < rounds; round += 1) {
       state.streamRounds.push({
         chunks: [`Round ${round + 1} `],
         toolCalls: [{ id: `call_${round}`, name: 'list_dir', arguments: { path: '.' } }],
@@ -168,11 +171,10 @@ describe('SW4 engine final summary after the tool round limit', () => {
       { timeout: 10000, interval: 10 },
     );
 
-    expect(state.streamCalls).toHaveLength(MAX_TOOL_ROUNDS + 1);
-    expect(state.streamCalls.slice(0, MAX_TOOL_ROUNDS).every((call) => Array.isArray(call.tools) && call.tools.length > 0)).toBe(true);
-    const finalCall = state.streamCalls[MAX_TOOL_ROUNDS];
-    expect(finalCall.tools).toBeUndefined();
-    expect(finalCall.messages.some((message) => /tool call limit/i.test(message.content))).toBe(true);
+    expect(state.streamCalls).toHaveLength(rounds + 1);
+    expect(state.streamCalls.every((call) => Array.isArray(call.tools) && call.tools.length > 0)).toBe(true);
+    const finalCall = state.streamCalls[rounds];
+    expect(finalCall.messages.some((message) => /tool call limit/i.test(message.content))).toBe(false);
 
     expect(events.some((envelope) => envelope.event?.type === 'error')).toBe(false);
     expect(stateChanges.some((change) => change.phase === 'failed')).toBe(false);

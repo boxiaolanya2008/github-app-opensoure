@@ -98,7 +98,7 @@ spawn_subagent      send_agent_message      list_agents      wait_agent      can
 | `tools/call` | `{ name, arguments }` | `executeTool(name, args, context)`（`backend/src/agent/tools.ts`）与 `executeSwarmTool(name, args, context)` / `createSwarmToolExecutor(manager).execute`（`backend/src/engine/swarmTools.ts`）；引擎兜底 `executeFallbackTool` 也分发这五个名字 |
 | `CallToolResult` | `{ content: [{ type:'text', text }], isError? }` | `ToolResult { ok, content?, error?, metadata? }`；`ok:false` 对应 `isError:true`，`error` 文本对应失败 text block，`metadata` 对应 `structuredContent` |
 | 服务端推送进度 | notifications / progress token | 经 `SWARM_EVENTS`（`swarm_updated`、`swarm_agent_event`、`swarm_message`）与 `swarm_agent_message` 广播给前端 |
-| 工具发现范围 | 每个 server 的工具表 | 主代理与子代理的每轮请求都带上 `tools`（普通会话自动挂载，无需 `/swarm`）；引擎 `MAX_TOOL_ROUNDS = 12` 轮内可连续调用 |
+| 工具发现范围 | 每个 server 的工具表 | 主代理与子代理的每轮请求都带上 `tools`（普通会话自动挂载，无需 `/swarm`）；引擎不限制工具调用轮数 |
 
 OpenAI 兼容线的线上形状（`backend/src/engine/llmClient.ts`）：
 
@@ -122,7 +122,7 @@ Anthropic 线：
 | 递归深度上限 | `SWARM_MAX_DEPTH = 4`（`shared/src/domain/swarm.ts`）；`normalizeSwarmAgent` 把 `depth` 夹在 `0..SWARM_MAX_DEPTH` | 常量与归一化已定义；`SwarmManager.spawnAgent` 尚未在超限时拒绝 |
 | 单次等待上限 | `MAX_WAIT_TIMEOUT_MS = 600_000`、`DEFAULT_WAIT_TIMEOUT_MS = 60_000`、`WAIT_POLL_INTERVAL_MS = 200`（`backend/src/engine/swarmTools.ts`） | 已生效，`timeout_ms` 被 `Math.min(Math.max(x, 0), MAX_WAIT_TIMEOUT_MS)` 夹取 |
 | 工具输出上限 | `MAX_TOOL_OUTPUT_CHARS = 20_000`（`toolsFallback.ts` / `tools.ts`） | 已生效 |
-| 单轮工具调用轮数 | `MAX_TOOL_ROUNDS = 12`（`backend/src/engine/index.ts`） | 已生效；用完后引擎追加一次不带 `tools` 的最终汇总调用，避免死循环且不再直接报错 |
+| 单轮工具调用轮数 | 无上限（`backend/src/engine/index.ts` 的无限循环，原 `MAX_TOOL_ROUNDS` 已移除） | 已生效；每轮请求都带 `tools`，直到模型返回空 toolCalls 或取消/失败 |
 | 工具调用输出顺序 | `backend/src/engine/index.ts` 分段持久化 + `chatEvents.ts` / `conversationApi.ts` 分段归并 + `ConversationTimeline.tsx` 保持顺序 | 已生效：工具前文本 → 工具调用 → 最终文本 |
 | 子代理数量上限 | 建议常量 `SWARM_MAX_AGENTS`（含主代理，默认 16） | **未实现**：`spawnAgent` 未计数拒绝，`SwarmStartParams.maxAgents` 仅声明 |
 | 消息大小上限 | 建议常量 `SWARM_MAX_MESSAGE_CHARS`（如 20000） | **未实现**：`sendMessage` 只做非空校验；仅 `lastMessage` 落库时被 `slice(0, 500)` 截断 |
@@ -157,7 +157,7 @@ Anthropic 线：
 | 工具定义 | `backend/src/engine/toolsFallback.ts`、`backend/src/agent/tools.ts` | 已在 master |
 | 深度上限 `SWARM_MAX_DEPTH` | `shared/src/domain/swarm.ts` | 已在 master（常量与归一化；超限拒绝未实现） |
 | 等待上限 `DEFAULT_WAIT_TIMEOUT_MS` / `MAX_WAIT_TIMEOUT_MS` | `backend/src/engine/swarmTools.ts` | 已在 master |
-| 引擎轮数上限 `MAX_TOOL_ROUNDS`、输出上限 `MAX_TOOL_OUTPUT_CHARS` | `backend/src/engine/index.ts`、`backend/src/engine/toolsFallback.ts` | 已在 master |
+| 引擎工具轮次（已取消上限，原 `MAX_TOOL_ROUNDS` 移除）、输出上限 `MAX_TOOL_OUTPUT_CHARS` | `backend/src/engine/index.ts`、`backend/src/engine/toolsFallback.ts` | 已在 master |
 
 ```bash
 npx vitest run tests/s18-swarm-mcp-docs.test.ts tests/s04-swarm-tools.test.ts

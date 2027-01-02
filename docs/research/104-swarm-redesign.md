@@ -72,7 +72,7 @@ ChatDetailPage
 
 - 后端 `backend/src/engine/index.ts`：每轮工具调用前的助手文本写入独立文本段并立即持久化/广播；
   工具结果返回后新的助手文本为另一段，不把工具前文本合并进最终消息；`list_session_messages` 重载顺序与实时
-  事件一致；工具轮次耗尽（`MAX_TOOL_ROUNDS = 12`）追加一次无 tools 的汇总调用。
+  事件一致；工具轮次无上限，直到模型不再返回 toolCalls。
 - 前端 `frontend/src/features/chats/chatEvents.ts`、`frontend/src/features/conversation/conversationApi.ts`：
   - 收到新的 `messageId` 的 assistant 续文按到达顺序追加新消息；
   - 仍收到同一 `messageId` 的续文且已有工具行时，拆为稳定段 `<messageId>::seg:N`（首段保留原 id）；

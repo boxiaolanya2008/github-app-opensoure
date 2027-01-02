@@ -37,6 +37,9 @@
 - 会话偏好：`SESSION_REASONING_EFFORTS = ['low','high','max']`、`SessionReasoningEffort`、
   `SESSION_COMMANDS.setSessionPreferences = 'session_set_preferences'`、`SessionRecord.reasoningEffort`、
   `SessionRecord.contextWindow`；发送选项 `reasoningEffort` / `contextWindow` 透传到 LLM 请求。
+- 用户选择持久化：`SetSessionPreferencesParams` / `UpdateSessionParams` 支持 `model`、`reasoningEffort`、
+  `contextWindow`、`mode`（写入 `currentMode`）；`session_set_preferences` / `update_session` 保存后返回更新后的会话，
+  并广播 `session_updated`，带 `mode` 时额外广播 `session_mode_changed`（`SESSION_EVENTS.modeChanged`）。
 - 菜单键盘语义：`role=menu` / `menuitemradio` / `aria-checked`，↑↓ Enter Esc，Esc/外点关闭并归还焦点。
 - 原版 CSS 约束：不新增失效 class，不改 `frontend/src/styles/original/**`，`tests/conversation-css.test.ts` 通过。
 
