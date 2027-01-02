@@ -2,6 +2,12 @@
 
 All notable changes to the reconstruction workspace are recorded here.
 
+## [Unreleased] - 2027-01-02 — 真实数据约束（PLAN v2 看板 #61）
+
+### Changed
+- **禁止虚拟/假造数据**：PLAN v2 的「空态改为真实引导/演示数据/完整交互」表述作废，统一为**真实数据 + 真实空态**。页面与功能只能接真实后端命令/真实 store 状态/真实 SQLite 记录，缺失命令与持久化要真正补齐；无数据时只显示真实空态与可执行入口，不得伪造记录。
+- 文档同步：`docs/PLAN.md` 顶部新增「真实数据约束」并把 2026-12-30 宣传片计划标注为仅离线录屏脚本（`os.tmpdir()` 临时库，不是产品数据来源）；`docs/SPEC.md` 顶部新增「真实数据契约」并在 §C 验收补充；`README.md` / `README-ZH.md` 新增 `## Data: real data only` / `## 数据：仅真实数据`；`docs/subsystems/38-mock-data.md` 改写为「已清空」现状（`shared/src/mock/**` 仅空模块、`backend/src/seed.ts` 无操作、`backend/src/github/demo-data.ts` 已删除），`docs/research/38-mock-data.md` 顶部标注为历史证据对照。
+
 ## [3.15.0] - 2027-01-02 — SW7 对话界面修复
 
 ### Fixed

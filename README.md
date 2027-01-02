@@ -80,6 +80,18 @@ npm run typecheck  # shared + backend + frontend
 npm test           # vitest suites
 ```
 
+## Data: real data only
+
+- All pages and features use real data: GitHub REST through the signed-in account, user-configured model
+  providers and LLMs, and local SQLite records (`kv` / `records`). There is **no mock / demo / sample / hardcoded
+  placeholder data** in the product (see `docs/RUNTIME-SPEC.md` §6 and `docs/CLEANUP.md`).
+- On first launch the database is empty: pages show real empty states with actionable entries (sign in to GitHub,
+  add a model provider, open a workspace) instead of invented records.
+- `shared/src/mock/**` holds only an empty module, `backend/src/seed.ts` is a no-op, and
+  `backend/src/github/demo-data.ts` is gone; see `docs/subsystems/38-mock-data.md`.
+- The offline promo recorder (`scripts/promo/`, see `docs/PLAN.md` history) builds its own temporary DB under
+  `os.tmpdir()`; it never touches user data and is not a data source for any page.
+
 ## Auth, routes and cloud access
 
 - Standalone routes: `/sign-in` (GitHub device flow + browser cloud sign-in), `/onboarding` (welcome /

@@ -80,6 +80,17 @@ npm run typecheck  # shared + backend + frontend
 npm test           # vitest 套件
 ```
 
+## 数据：仅真实数据
+
+- 所有页面与功能都使用真实数据：已登录账户的 GitHub REST、用户自己配置的模型提供商与 LLM、本地 SQLite 记录
+  （`kv` / `records`）；产品中**没有 mock / demo / sample / 硬编码占位数据**（见 `docs/RUNTIME-SPEC.md` §6 与
+  `docs/CLEANUP.md`）。
+- 首次启动数据库为空：页面显示真实空态与可执行入口（登录 GitHub、添加模型提供商、打开工作区），不伪造记录。
+- `shared/src/mock/**` 只剩空模块，`backend/src/seed.ts` 为空操作，`backend/src/github/demo-data.ts` 已删除；
+  现状见 `docs/subsystems/38-mock-data.md`。
+- 离线宣传片录制脚本（`scripts/promo/`，见 `docs/PLAN.md` 历史）只在 `os.tmpdir()` 下生成自己的临时数据库，
+  不触碰用户数据，也不是任何页面的数据来源。
+
 ## 登录、路由与云端访问
 
 - 独立页面路由：`/sign-in`（GitHub 设备码登录 + 浏览器云端登录）、`/onboarding`（welcome / enterprise /

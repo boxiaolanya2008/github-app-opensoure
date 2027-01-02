@@ -5,6 +5,12 @@
 > 对应计划见 [PLAN.md](PLAN.md)；上一版规格归档于 [SPEC-v3-archive.md](SPEC-v3-archive.md)。
 > SW7 子系统登记：[docs/subsystems/108-sw7-conversation-fixes.md](subsystems/108-sw7-conversation-fixes.md)；
 > 调研：[docs/research/108-sw7-conversation-fixes.md](research/108-sw7-conversation-fixes.md)。
+>
+> **真实数据契约（2027-01-02 看板 #61）**：见 `docs/RUNTIME-SPEC.md` §6「无虚拟数据」与 `docs/PLAN.md` 顶部
+> 「真实数据约束」。产品页面与功能一律使用真实 GitHub / 真实 LLM / 本地 SQLite 持久化的真实数据，无数据时显示真实
+> 空态与可执行入口；不得使用 mock / demo / sample / 硬编码占位数据填充或回退。PLAN v2 中「演示数据」表述作废，
+> 统一改为真实数据 + 真实空态。下方 §1–§8 的「演示 SQLite / mock LLM / 示例工作区文件」仅属于离线录屏脚本的
+> 临时目录，不是产品数据来源。
 
 ## SW7 对话界面修复（2027-01-02）
 
@@ -72,12 +78,16 @@
 - 携带 `attachments` 的用户消息在发送后与重载后均显示图片缩略图 / 文件芯片。
 - 工具调用多轮结束后文本按 `text → tool → text → tool → text` 顺序完整显示且不误判会话结束。
 - 文档无残留旧描述；`docs/INDEX.md` 含 S108 行；CHANGELOG 顶部为 `## [3.15.0] - 2027-01-02`。
+- 真实数据：页面与功能不得含 mock / demo / sample / 硬编码占位数据；无数据时只显示真实空态与可执行入口（见 `docs/RUNTIME-SPEC.md` §6）。
 
 ---
 
 # SPEC（历史）— 宣传片制作子系统（Promo Video）
 
 > 对应 [PLAN.md](PLAN.md)；上一版规格归档于 [SPEC-v3-archive.md](SPEC-v3-archive.md)。以下 §1–§8 为 2026-12-30 原文，当前不再作为生效规格。
+> 注意：§2「演示环境」/ §3「Mock LLM」中的账号、provider、示例工作区文件只写入 `os.tmpdir()/copilot-promo-<ts>/`
+> 临时目录，仅供离线录屏脚本使用，不写入也不影响用户数据库，产品页面不读取；按顶部「真实数据契约」，产品页面不得
+> 以其作为数据来源或回退。
 
 ## §1 入口与参数
 
