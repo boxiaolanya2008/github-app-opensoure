@@ -352,13 +352,19 @@ describe('cloud data commands — local fallback', () => {
         throw new Error('network must not be used while signed out');
       },
     });
+    const empty = (await backend.invoke(CLOUD_COMMANDS.listProjects)) as { items: Array<{ id: string }>; source: string; total: number };
+    expect(empty.source).toBe('local');
+    expect(empty.items).toEqual([]);
+    expect(empty.total).toBe(0);
+
+    const created = (await backend.invoke(CLOUD_COMMANDS.createProject, { name: 'Local project' })) as { item: { id: string } };
     const list = (await backend.invoke(CLOUD_COMMANDS.listProjects)) as { items: Array<{ id: string; name: string }>; source: string; total: number };
-    expect(list.source).toBe('local');
-    expect(list.items.length).toBeGreaterThan(0);
+    expect(list.items).toHaveLength(1);
     expect(list.total).toBe(list.items.length);
     expect(calls).toHaveLength(0);
 
     const first = list.items[0];
+    expect(first.id).toBe(created.item.id);
     const fetched = (await backend.invoke(CLOUD_COMMANDS.getProject, { id: first.id })) as { item: { id: string }; source: string };
     expect(fetched.source).toBe('local');
     expect(fetched.item.id).toBe(first.id);
@@ -384,41 +390,81 @@ describe('cloud data commands — local fallback', () => {
     await expect(backend.invoke(CLOUD_COMMANDS.createProject, {})).rejects.toMatchObject({ code: 'invalid_request' });
   });
 
-  it('lists workflows, takeoff projects, dreams and factories locally', async () => {
+  it('lists empty collections on a fresh database and returns created records', async () => {
     const backend = createBackend();
+    const emptyWorkflows = (await backend.invoke(CLOUD_COMMANDS.listWorkflows)) as { items: unknown[]; source: string; runs: unknown[] };
+    expect(emptyWorkflows.source).toBe('local');
+    expect(emptyWorkflows.items).toEqual([]);
+    expect(emptyWorkflows.runs).toEqual([]);
+
+    const emptyTakeoff = (await backend.invoke(CLOUD_COMMANDS.listTakeoffProjects)) as { items: unknown[]; source: string };
+    expect(emptyTakeoff.source).toBe('local');
+    expect(emptyTakeoff.items).toEqual([]);
+
+    const emptyDreams = (await backend.invoke(CLOUD_COMMANDS.listDreams)) as { items: unknown[]; source: string };
+    expect(emptyDreams.source).toBe('local');
+    expect(emptyDreams.items).toEqual([]);
+
+    const emptyFactories = (await backend.invoke(CLOUD_COMMANDS.listFactories)) as { items: unknown[]; source: string };
+    expect(emptyFactories.source).toBe('local');
+    expect(emptyFactories.items).toEqual([]);
+
+    const createdWorkflow = (await backend.invoke('cloud_create_workflow', {
+      name: 'Nightly triage',
+      prompt: 'Triage open issues',
+      repository: { owner: 'octocat', name: 'hello-world' },
+      triggers: [{ kind: 'scheduled', cron: '0 2 * * *', label: 'Nightly' }],
+    })) as { item: { id: string; triggers: unknown[] } };
     const workflows = (await backend.invoke(CLOUD_COMMANDS.listWorkflows)) as { items: Array<{ id: string; triggers: unknown[] }>; source: string };
     expect(workflows.source).toBe('local');
-    expect(workflows.items.length).toBeGreaterThan(0);
+    expect(workflows.items.map((item) => item.id)).toContain(createdWorkflow.item.id);
     expect(workflows.items[0].triggers.length).toBeGreaterThan(0);
+    const workflow = (await backend.invoke(CLOUD_COMMANDS.getWorkflow, { workflow_id: createdWorkflow.item.id })) as { item: { id: string } };
+    expect(workflow.item.id).toBe(createdWorkflow.item.id);
 
-    const workflow = (await backend.invoke(CLOUD_COMMANDS.getWorkflow, { workflow_id: workflows.items[0].id })) as { item: { id: string } };
-    expect(workflow.item.id).toBe(workflows.items[0].id);
-
+    const createdTakeoff = (await backend.invoke('cloud_create_takeoff_project', {
+      name: 'Checkout Takeoff',
+      repository: { owner: 'octocat', name: 'hello-world' },
+    })) as { item: { id: string } };
     const takeoff = (await backend.invoke(CLOUD_COMMANDS.listTakeoffProjects)) as { items: Array<{ id: string }>; source: string };
     expect(takeoff.source).toBe('local');
-    expect(takeoff.items.length).toBeGreaterThan(0);
-    const takeoffOne = (await backend.invoke(CLOUD_COMMANDS.getTakeoffProject, { id: takeoff.items[0].id })) as { item: { id: string }; source: string };
+    expect(takeoff.items.map((item) => item.id)).toEqual([createdTakeoff.item.id]);
+    const takeoffOne = (await backend.invoke(CLOUD_COMMANDS.getTakeoffProject, { id: createdTakeoff.item.id })) as { item: { id: string }; source: string };
     expect(takeoffOne.source).toBe('local');
+    expect(takeoffOne.item.id).toBe(createdTakeoff.item.id);
 
+    const createdDream = (await backend.invoke(CLOUD_COMMANDS.startDream, { scope: 'personal', kind: 'memory_curation' })) as { item: { id: string } };
     const dreams = (await backend.invoke(CLOUD_COMMANDS.listDreams)) as { items: Array<{ id: string }>; source: string };
     expect(dreams.source).toBe('local');
-    expect(dreams.items.length).toBeGreaterThan(0);
+    expect(dreams.items.map((item) => item.id)).toEqual([createdDream.item.id]);
 
+    const createdFactory = (await backend.invoke(CLOUD_COMMANDS.createFactory, {
+      name: 'Quality factory',
+      repository: { owner: 'octocat', name: 'hello-world' },
+    })) as { item: { id: string } };
     const factories = (await backend.invoke(CLOUD_COMMANDS.listFactories)) as { items: Array<{ id: string }>; source: string };
     expect(factories.source).toBe('local');
-    expect(factories.items.length).toBeGreaterThan(0);
-    const factoryOne = (await backend.invoke(CLOUD_COMMANDS.getFactory, { id: factories.items[0].id })) as { item: { id: string }; source: string };
+    expect(factories.items.map((item) => item.id)).toEqual([createdFactory.item.id]);
+    const factoryOne = (await backend.invoke(CLOUD_COMMANDS.getFactory, { id: createdFactory.item.id })) as { item: { id: string }; source: string };
     expect(factoryOne.source).toBe('local');
+    expect(factoryOne.item.id).toBe(createdFactory.item.id);
   });
 
   it('starts a workflow run, dream and factory locally', async () => {
     const backend = createBackend();
-    const run = (await backend.invoke(CLOUD_COMMANDS.startWorkflowRun, { workflow_id: 'local_cwf_nightly_triage', prompt: 'triage now' })) as {
+    await expect(backend.invoke(CLOUD_COMMANDS.startWorkflowRun, { workflow_id: 'missing_workflow' })).rejects.toMatchObject({ code: 'not_found' });
+
+    const workflow = (await backend.invoke('cloud_create_workflow', {
+      name: 'Nightly triage',
+      prompt: 'Triage open issues',
+      repository: { owner: 'octocat', name: 'hello-world' },
+    })) as { item: { id: string } };
+    const run = (await backend.invoke(CLOUD_COMMANDS.startWorkflowRun, { workflow_id: workflow.item.id, prompt: 'triage now' })) as {
       item: { id: string; workflowId: string; status: string; trigger: string };
       source: string;
     };
     expect(run.source).toBe('local');
-    expect(run.item.workflowId).toBe('local_cwf_nightly_triage');
+    expect(run.item.workflowId).toBe(workflow.item.id);
     expect(run.item.status).toBe('queued');
     expect(run.item.trigger).toBe('manual');
 
@@ -426,7 +472,12 @@ describe('cloud data commands — local fallback', () => {
     expect(workflows.source).toBe('local');
     expect(workflows.runs.some((entry) => entry.id === run.item.id)).toBe(true);
 
-    const dream = (await backend.invoke(CLOUD_COMMANDS.startDream, { scope: 'repository', kind: 'repository_customization', label: 'Tune review' })) as {
+    const dream = (await backend.invoke(CLOUD_COMMANDS.startDream, {
+      scope: 'repository',
+      kind: 'repository_customization',
+      label: 'Tune review',
+      repository: { owner: 'octocat', name: 'hello-world' },
+    })) as {
       item: { id: string; scope: string; status: string; changes: unknown[] };
       source: string;
     };
@@ -486,14 +537,28 @@ describe('cloud data commands — kcool.work proxy', () => {
 
     const projects = (await backend.invoke(CLOUD_COMMANDS.listProjects)) as { items: Array<{ id: string }>; source: string };
     expect(projects.source).toBe('local');
-    expect(projects.items.length).toBeGreaterThan(0);
+    expect(projects.items).toEqual([]);
 
-    const run = (await backend.invoke(CLOUD_COMMANDS.startWorkflowRun, { workflow_id: 'local_cwf_pr_review' })) as { item: { id: string }; source: string };
+    const createdProject = (await backend.invoke(CLOUD_COMMANDS.createProject, { name: 'Offline project' })) as { item: { id: string }; source: string };
+    expect(createdProject.source).toBe('local');
+    const afterCreate = (await backend.invoke(CLOUD_COMMANDS.listProjects)) as { items: Array<{ id: string }>; source: string };
+    expect(afterCreate.items.map((item) => item.id)).toEqual([createdProject.item.id]);
+
+    const workflow = (await backend.invoke('cloud_create_workflow', {
+      name: 'Pull request review',
+      prompt: 'Review open pull requests',
+      repository: { owner: 'octocat', name: 'hello-world' },
+    })) as { item: { id: string } };
+    const run = (await backend.invoke(CLOUD_COMMANDS.startWorkflowRun, { workflow_id: workflow.item.id })) as { item: { id: string }; source: string };
     expect(run.source).toBe('local');
 
-    const factory = (await backend.invoke(CLOUD_COMMANDS.createFactory, { name: 'Offline factory' })) as { item: { repository: { owner: string; name: string } }; source: string };
+    await expect(backend.invoke(CLOUD_COMMANDS.createFactory, { name: 'Offline factory' })).rejects.toMatchObject({ code: 'invalid_request' });
+    const factory = (await backend.invoke(CLOUD_COMMANDS.createFactory, {
+      name: 'Offline factory',
+      repository: { owner: 'octocat', name: 'hello-world' },
+    })) as { item: { repository: { owner: string; name: string } }; source: string };
     expect(factory.source).toBe('local');
-    expect(factory.item.repository).toEqual({ owner: 'local', name: 'workspace' });
+    expect(factory.item.repository).toEqual({ owner: 'octocat', name: 'hello-world' });
   });
 
   it('maps cloud workflow run responses to the shared run shape', async () => {
