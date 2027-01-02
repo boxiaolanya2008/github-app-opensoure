@@ -28,6 +28,7 @@ export interface SseHubOptions {
 export interface SseHub {
   handleRequest: (req: IncomingMessage, res: ServerResponse) => boolean;
   broadcast: (payload: unknown) => void;
+  broadcastSerialized: (payloads: readonly string[]) => void;
   connectionCount: () => number;
   close: () => void;
 }
@@ -79,7 +80,6 @@ export function createSseHub(options: SseHubOptions): SseHub {
   const write = (connection: SseConnection, chunk: string): void => {
     const { res } = connection;
     if (res.writableEnded || res.destroyed) return;
-    res.socket?.setNoDelay(true);
     res.write(chunk);
   };
 
@@ -88,14 +88,22 @@ export function createSseHub(options: SseHubOptions): SseHub {
     clearInterval(connection.heartbeat);
   };
 
+  const broadcastSerialized = (payloads: readonly string[]): void => {
+    if (closed || payloads.length === 0) return;
+    let chunk = '';
+    for (const data of payloads) {
+      const record: SseEventRecord = { id: nextId++, event: SSE_EVENT_NAME, data };
+      buffer.push(record);
+      chunk += formatFrame(record);
+    }
+    const overflow = buffer.length - replayLimit;
+    if (overflow > 0) buffer.splice(0, overflow);
+    if (connections.size === 0) return;
+    for (const connection of connections) write(connection, chunk);
+  };
+
   const broadcast = (payload: unknown): void => {
-    if (closed) return;
-    const data = JSON.stringify(payload ?? null);
-    const record: SseEventRecord = { id: nextId++, event: SSE_EVENT_NAME, data };
-    buffer.push(record);
-    while (buffer.length > replayLimit) buffer.shift();
-    const frame = formatFrame(record);
-    for (const connection of [...connections]) write(connection, frame);
+    broadcastSerialized([JSON.stringify(payload ?? null)]);
   };
 
   const handleRequest = (req: IncomingMessage, res: ServerResponse): boolean => {
@@ -166,6 +174,7 @@ export function createSseHub(options: SseHubOptions): SseHub {
   return {
     handleRequest,
     broadcast,
+    broadcastSerialized,
     connectionCount: () => connections.size,
     close,
   };

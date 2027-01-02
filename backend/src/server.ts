@@ -9,6 +9,7 @@ import {
   type CommandFailure,
 } from '@copilot-rebuild/shared';
 import type { CommandRegistry } from './registry';
+import { createEventBatcher } from './eventBatcher';
 import { createSseHub } from './sse';
 
 export interface ServerOptions {
@@ -18,11 +19,13 @@ export interface ServerOptions {
   host?: string;
   sseReplayLimit?: number;
   sseHeartbeatMs?: number;
+  broadcastWindowMs?: number;
 }
 
 export interface RunningServer {
   port: number;
   broadcast: (payload: unknown) => void;
+  flushBroadcasts: () => void;
   connectionCount: () => number;
   sseConnectionCount: () => number;
   close: () => Promise<void>;
@@ -72,13 +75,22 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   const sockets = new Map<string, WebSocket>();
   const instanceId = randomUUID();
 
-  const broadcast = (payload: unknown) => {
-    sse.broadcast(payload);
-    const text = JSON.stringify(payload);
+  const sendBatch = (payloads: unknown[]): void => {
+    if (payloads.length === 0) return;
+    const serialized = payloads.map((payload) => JSON.stringify(payload ?? null));
+    sse.broadcastSerialized(serialized);
+    if (sockets.size === 0) return;
     for (const socket of sockets.values()) {
-      if (socket.readyState === socket.OPEN) socket.send(text);
+      if (socket.readyState !== socket.OPEN) continue;
+      for (const text of serialized) socket.send(text);
     }
   };
+  const batcher = createEventBatcher({
+    windowMs: options.broadcastWindowMs,
+    emit: sendBatch,
+  });
+  const broadcast = (payload: unknown): void => batcher.push(payload);
+  const flushBroadcasts = (): void => batcher.flush();
 
   wss.on('connection', (socket: WebSocket, request: IncomingMessage) => {
     const url = new URL(request.url ?? '/', 'http://localhost');
@@ -179,10 +191,12 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   return {
     port,
     broadcast,
+    flushBroadcasts,
     connectionCount: () => sockets.size,
     sseConnectionCount: () => sse.connectionCount(),
     close: () =>
       new Promise<void>((resolve) => {
+        batcher.dispose();
         for (const socket of sockets.values()) socket.terminate();
         sockets.clear();
         sse.close();
