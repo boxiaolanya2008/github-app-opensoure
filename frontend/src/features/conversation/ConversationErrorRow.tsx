@@ -1,5 +1,6 @@
 import { useState, type MouseEvent, type SVGProps } from 'react';
 import type { ConversationMessage } from './types';
+import { isConnectionError } from './connectionError';
 
 export interface ConversationErrorRowProps {
   message?: ConversationMessage;
@@ -271,6 +272,9 @@ export function ConversationErrorRow({ message, error, onRetry, onDismiss, class
   const testId = parsed.category === 'quota' ? 'quota-error-row' : 'system-error-row';
   const hasDetails = parsed.rawDetails !== parsed.summary;
   const toggleable = hasDetails && parsed.rawDetails.length > 0;
+  const connectionFailure =
+    parsed.category === 'network' || parsed.category === 'timeout' || isConnectionError(rawText);
+  const showRetry = typeof onRetry === 'function' && connectionFailure;
 
   const toggle = () => {
     if (toggleable) setOpen((value) => !value);
@@ -351,7 +355,7 @@ export function ConversationErrorRow({ message, error, onRetry, onDismiss, class
           ) : null}
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          {onRetry ? (
+          {showRetry ? (
             <button
               type="button"
               data-testid="conversation-error-retry-button"

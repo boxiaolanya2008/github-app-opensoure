@@ -106,7 +106,7 @@ describe('ConversationStatusBar contract', () => {
     }
   });
 
-  it('renders the status dot, mode label, model button, context ring and stop controls', () => {
+  it('renders the status dot, mode label, model button and context ring without a Stop button', () => {
     for (const testId of [
       'conversation-status-bar',
       'conversation-status-dot',
@@ -115,10 +115,10 @@ describe('ConversationStatusBar contract', () => {
       'conversation-status-model-menu',
       'status-context-ring',
       'status-context-popover',
-      'conversation-status-stop',
     ]) {
       expect(source).toContain(`data-testid="${testId}"`);
     }
+    expect(source).not.toContain('conversation-status-stop');
     expect(source).toContain('MODE_LABELS');
     expect(source).toContain('MODE_LABELS.interactive');
   });

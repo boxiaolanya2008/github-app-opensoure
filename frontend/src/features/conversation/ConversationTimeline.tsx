@@ -7,6 +7,7 @@ import { ThoughtRow } from './ThoughtRow';
 import { ToolCallGroup } from './ToolCallGroup';
 import { ToolCallRow } from './ToolCallRow';
 import type { ConversationMessage } from './types';
+import { isConnectionError } from './connectionError';
 
 const DEFAULT_MAX_VISIBLE_TOOL_CALLS = 50;
 
@@ -265,6 +266,8 @@ export function ConversationTimeline({
     setPendingFocus(null);
   }, [pendingFocus, expandedToolLists]);
 
+  const canRetry = typeof onRetry === 'function' && isConnectionError(error);
+
   if (loading && timelineMessages.length === 0) {
     return (
       <div
@@ -285,7 +288,7 @@ export function ConversationTimeline({
         role="alert"
       >
         <p className="max-w-[480px] text-center text-body-ui leading-body-ui text-danger">{error}</p>
-        {onRetry ? <RetryButton onRetry={onRetry} /> : null}
+        {canRetry ? <RetryButton onRetry={onRetry!} /> : null}
       </div>
     );
   }
@@ -301,7 +304,7 @@ export function ConversationTimeline({
         {error ? (
           <div role="alert" className="flex flex-col items-center gap-2 pb-4">
             <p className="max-w-[480px] text-center text-body-ui leading-body-ui text-danger">{error}</p>
-            {onRetry ? <RetryButton onRetry={onRetry} /> : null}
+            {canRetry ? <RetryButton onRetry={onRetry!} /> : null}
           </div>
         ) : null}
       </div>
@@ -465,10 +468,10 @@ export function ConversationTimeline({
               className="flex flex-wrap items-center gap-2 rounded-medium border border-muted bg-default px-3 py-2 text-body-ui leading-body-ui text-danger"
             >
               <span className="min-w-0 flex-1">{error}</span>
-              {onRetry ? <RetryButton onRetry={onRetry} /> : null}
+              {canRetry ? <RetryButton onRetry={onRetry!} /> : null}
             </div>
           </div>
-        ) : lastMessageIsError && onRetry ? (
+        ) : lastMessageIsError && typeof onRetry === 'function' && isConnectionError(lastMessage?.content) ? (
           <div className="pr-6 pl-5" data-conversation-row-layout="">
             <div className="flex justify-start">
               <RetryButton onRetry={onRetry} />

@@ -59,7 +59,7 @@ describe('R13-01 status bar ghost triggers', () => {
   it('uses the ghost class for the model and mode triggers only', () => {
     expect(source).toMatch(/data-testid="conversation-status-model-button"[\s\S]*?className=\{GHOST_BUTTON_CLASS\}/);
     expect(source).toMatch(/data-testid="conversation-status-mode"[\s\S]*?className=\{GHOST_BUTTON_CLASS\}/);
-    expect(source).toMatch(/data-testid="conversation-status-stop"[\s\S]*?className=\{BUTTON_CLASS\}/);
+    expect(source).not.toContain('conversation-status-stop');
   });
 
   it('renders ghost model and mode buttons with chevrons and no pill chrome', () => {

@@ -195,8 +195,6 @@ export const STATUS_BAR_SURFACE_STYLE: CSSProperties = {
   borderRadius: 12,
   padding: '4px 10px',
 };
-const BUTTON_CLASS =
-  'inline-flex shrink-0 items-center gap-1 rounded-medium border border-muted bg-default px-2 py-0.5 text-body-small text-default transition-colors hover:bg-control-transparent-hover disabled:cursor-default disabled:text-muted disabled:hover:bg-transparent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-default';
 // Model and mode triggers stay borderless and transparent so they blend into the status bar.
 const GHOST_BUTTON_CLASS =
   'inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-medium px-1.5 py-0.5 text-body-small text-muted transition-colors hover:bg-control-transparent-hover hover:text-default disabled:cursor-default disabled:text-muted disabled:hover:bg-transparent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-default';
@@ -366,10 +364,6 @@ function resolveActiveComposerMode(
   return allowed[0] ?? 'interactive';
 }
 
-function StopGlyph() {
-  return <span aria-hidden="true" className="size-2 shrink-0 rounded-[1.5px] bg-current" />;
-}
-
 function ChevronGlyph() {
   return (
     <svg aria-hidden="true" viewBox="0 0 16 16" width="12" height="12" className="shrink-0" fill="currentColor">
@@ -450,31 +444,14 @@ export function ConversationStatusBar({
   persistMode,
   onOpenToolPermissions,
   onOpenModelSettings,
-  onStop,
   className,
 }: ConversationStatusBarProps) {
   const busy = running === true || BUSY_STATUSES.has(status);
-  const stopping = status === 'stopping';
   const label = formatStatusLabel(status);
   const elapsedLabel = formatElapsedMs(elapsedMs);
-  const showStop = busy && typeof onStop === 'function';
   const modelMenuId = useId();
   const modeMenuId = useId();
   const contextPopoverId = useId();
-
-  // Stop is one-shot until the status changes, mirroring the original composer's `stopButtonDisabled` guard.
-  const [stopRequested, setStopRequested] = useState(false);
-  const stopRef = useRef(onStop);
-  stopRef.current = onStop;
-  useEffect(() => {
-    setStopRequested(false);
-  }, [status]);
-  const stopDisabled = stopping || stopRequested;
-  const handleStop = () => {
-    if (stopDisabled) return;
-    setStopRequested(true);
-    stopRef.current?.();
-  };
 
   const rootRef = useRef<HTMLDivElement>(null);
   const modelButtonRef = useRef<HTMLButtonElement>(null);
@@ -1242,23 +1219,6 @@ export function ConversationStatusBar({
           className="shrink-0 tabular-nums text-muted"
         >
           {elapsedLabel}
-        </span>
-      ) : null}
-      {showStop ? (
-        <span className="flex shrink-0 items-center gap-2">
-          <button
-            type="button"
-            data-testid="conversation-status-stop"
-            aria-label="Stop"
-            aria-busy={stopping || stopRequested || undefined}
-            title="Stop (Esc)"
-            disabled={stopDisabled}
-            onClick={handleStop}
-            className={BUTTON_CLASS}
-          >
-            <StopGlyph />
-            <span>Stop</span>
-          </button>
         </span>
       ) : null}
       </span>

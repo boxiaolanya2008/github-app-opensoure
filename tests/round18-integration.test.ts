@@ -389,13 +389,13 @@ describe.skipIf(!editMessageReady)('R18-10 integration: edit message with revert
 });
 
 describe.skipIf(!removeRetryReady)('R18-10 integration: status bar Retry removed, error row Retry kept (R18-08)', () => {
-  it('removes the status bar Retry button while keeping Stop and optional onRetry prop', () => {
+  it('removes the status bar Retry and Stop buttons while keeping optional onRetry prop', () => {
     const { [STATUS_BAR]: bar } = requireSources('R18-08 (r18-remove-retry)', [STATUS_BAR]);
     expect(bar).not.toContain('conversation-status-retry');
     expect(bar).not.toContain('showRetry');
     expect(bar).not.toContain('RETRYABLE_STATUSES');
     expect(bar).toContain('onRetry?: () => void');
-    expect(bar).toContain('conversation-status-stop');
+    expect(bar).not.toContain('conversation-status-stop');
     for (const status of ['error', 'failed', 'stopped', 'cancelled', 'interrupted']) {
       const html = renderToStaticMarkup(
         createElement(ConversationStatusBar, {
