@@ -521,12 +521,12 @@ export function ViewTool({ message, className }: ToolCardProps) {
               >
                 <pre className="min-w-0 whitespace-pre-wrap break-all font-mono text-code-block leading-code-block text-default">
                   {fileLines.map((line, index) => (
-                    <div key={`line-${index}`} className="flex">
+                    <div key={`line-${index}`} className="flex items-start">
                       <span
                         aria-hidden="true"
                         data-line-number=""
-                        style={{ width: gutterWidth }}
-                        className="shrink-0 select-none pr-3 text-right text-muted tabular-nums"
+                        style={{ width: `calc(${gutterWidth} + 12px)` }}
+                        className="shrink-0 select-none whitespace-nowrap break-normal pr-3 text-right text-muted tabular-nums"
                       >
                         {startLine + index}
                       </span>
