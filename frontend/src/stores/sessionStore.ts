@@ -300,8 +300,9 @@ function applySessionList(list: unknown, states?: unknown): void {
 
 function applyReadStates(rawStates: unknown): void {
   if (!Array.isArray(rawStates)) return;
-  const readStates = new Map(sessionStore.getState().readStates);
-  const sessions = new Map(sessionStore.getState().sessions);
+  const current = sessionStore.getState();
+  let readStates: Map<string, SessionReadState> | null = null;
+  let sessions: Map<string, SessionRecordState> | null = null;
   for (const entry of rawStates) {
     if (!isRecord(entry)) continue;
     const sessionId = typeof entry.session_id === 'string' ? entry.session_id : typeof entry.sessionId === 'string' ? entry.sessionId : '';
@@ -313,11 +314,18 @@ function applyReadStates(rawStates: unknown): void {
       ...(typeof entry.host_id === 'string' ? { host_id: entry.host_id } : {}),
       ...(typeof entry.updated_at === 'string' ? { updated_at: entry.updated_at } : {}),
     };
+    readStates ??= new Map(current.readStates);
     readStates.set(sessionId, state);
-    const session = sessions.get(sessionId);
-    if (session) sessions.set(sessionId, applyReadStateToSession(session, state));
+    const session = (sessions ?? current.sessions).get(sessionId);
+    if (!session) continue;
+    const updated = applyReadStateToSession(session, state);
+    if (!sameSessionRecord(session, updated)) {
+      sessions ??= new Map(current.sessions);
+      sessions.set(sessionId, updated);
+    }
   }
-  sessionStore.setState({ readStates, sessions });
+  if (!readStates) return;
+  sessionStore.setState(sessions ? { readStates, sessions } : { readStates });
 }
 
 function applyReadState(sessionId: string, isRead: boolean): void {
@@ -329,14 +337,15 @@ function applyReadState(sessionId: string, isRead: boolean): void {
     host_id: 'local',
     updated_at: new Date().toISOString(),
   });
-  const sessions = new Map(state.sessions);
-  const session = sessions.get(sessionId);
-  let changedSession = false;
-  if (session) {
-    sessions.set(sessionId, applyReadStateToSession(session, readStates.get(sessionId)));
-    changedSession = true;
+  const session = state.sessions.get(sessionId);
+  const updated = session ? applyReadStateToSession(session, readStates.get(sessionId)) : undefined;
+  if (session && updated && !sameSessionRecord(session, updated)) {
+    const sessions = new Map(state.sessions);
+    sessions.set(sessionId, updated);
+    sessionStore.setState({ readStates, sessions });
+    return;
   }
-  sessionStore.setState({ readStates, ...(changedSession ? { sessions } : {}) });
+  sessionStore.setState({ readStates });
 }
 
 function upsertSession(raw: unknown): SessionRecordState | null {
@@ -348,13 +357,16 @@ function upsertSession(raw: unknown): SessionRecordState | null {
   const next = toSessionRecordState(raw, existing);
   if (!next) return null;
   const withRead = applyReadStateToSession(next, state.readStates.get(id));
-  const sessions = new Map(state.sessions);
-  sessions.set(id, withRead);
-  sessionStore.setState({ sessions });
+  if (!existing || !sameSessionRecord(existing, withRead)) {
+    const sessions = new Map(state.sessions);
+    sessions.set(id, withRead);
+    sessionStore.setState({ sessions });
+  }
   return withRead;
 }
 
 function removeSessionLocal(sessionId: string): void {
+  pendingChatEvents.delete(sessionId);
   const state = sessionStore.getState();
   const sessions = new Map(state.sessions);
   sessions.delete(sessionId);
@@ -383,10 +395,31 @@ function removeSessionLocal(sessionId: string): void {
   });
 }
 
+function patchChangesSession(existing: SessionRecordState, patch: Partial<SessionRecordState>): boolean {
+  const record = existing as unknown as Record<string, unknown>;
+  for (const key of Object.keys(patch) as Array<keyof SessionRecordState>) {
+    if (!Object.is(record[key], patch[key])) return true;
+  }
+  return false;
+}
+
+function sameSessionRecord(left: SessionRecordState, right: SessionRecordState): boolean {
+  if (left === right) return true;
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  const leftRecord = left as unknown as Record<string, unknown>;
+  const rightRecord = right as unknown as Record<string, unknown>;
+  for (const key of leftKeys) {
+    if (!Object.is(leftRecord[key], rightRecord[key])) return false;
+  }
+  return true;
+}
+
 function updateSessionLocal(sessionId: string, patch: Partial<SessionRecordState>): void {
   const state = sessionStore.getState();
   const existing = state.sessions.get(sessionId);
-  if (!existing) return;
+  if (!existing || !patchChangesSession(existing, patch)) return;
   const sessions = new Map(state.sessions);
   sessions.set(sessionId, { ...existing, ...patch });
   sessionStore.setState({ sessions });
@@ -436,23 +469,22 @@ function applyWorkspaceNames(value: unknown): void {
     workspaces[entry.id] = { id: entry.id, name: label, path };
   }
   if (Object.keys(names).length > 0) {
-    sessionStore.setState({ workspaceNames: names, workspaces });
-    const sessions = new Map(sessionStore.getState().sessions);
-    let changed = false;
-    for (const [id, session] of sessions) {
+    const currentSessions = sessionStore.getState().sessions;
+    let sessions: Map<string, SessionRecordState> | null = null;
+    for (const [id, session] of currentSessions) {
       if (!session.workspaceId) continue;
       const info = workspaces[session.workspaceId];
       if (!info) continue;
       if (session.workspace?.name === info.name && session.workspace?.path === info.path) continue;
+      sessions ??= new Map(currentSessions);
       sessions.set(id, {
         ...session,
         workspaceName: info.name,
         workspacePath: info.path,
         workspace: info,
       });
-      changed = true;
     }
-    if (changed) sessionStore.setState({ sessions });
+    sessionStore.setState(sessions ? { workspaceNames: names, workspaces, sessions } : { workspaceNames: names, workspaces });
   }
 }
 
@@ -581,6 +613,7 @@ async function forkSession(sessionId: string, extras: Record<string, unknown> = 
 }
 
 async function abortSession(sessionId: string): Promise<void> {
+  flushChatEventQueue();
   const state = sessionStore.getState();
   const previous = state.sessions.get(sessionId);
   updateSessionLocal(sessionId, { isRunning: false, isLoading: false, status: 'interrupted', wasInterrupted: true, interruptionReason: 'Aborted' });
@@ -629,6 +662,7 @@ async function loadSession(sessionId: string): Promise<SessionRecordState | null
 
 async function loadSessionMessages(sessionId: string, force = false): Promise<void> {
   if (!sessionId) return;
+  flushChatEventQueue();
   const state = sessionStore.getState();
   if (!force && (state.messagesLoading[sessionId] || state.messagesLoaded[sessionId])) return;
   if (force && state.messagesLoading[sessionId]) return;
@@ -731,6 +765,7 @@ async function sendMessage(
 }
 
 async function retryLastMessage(sessionId: string): Promise<{ ok: boolean; error?: string }> {
+  flushChatEventQueue();
   const state = sessionStore.getState();
   const last = state.lastUserMessage[sessionId];
   if (!last) {
@@ -800,6 +835,7 @@ async function editMessage(
 ): Promise<EditChatMessageResult> {
   const trimmed = text.trim();
   if (!sessionId || !messageId || !trimmed) return { ok: false, error: 'Message text is required' };
+  flushChatEventQueue();
   const state = sessionStore.getState();
   const previousMessages = state.messagesBySession.get(sessionId);
   const previousSession = state.sessions.get(sessionId);
@@ -925,44 +961,105 @@ async function loadModels(force = false): Promise<void> {
   }
 }
 
-function applyChatEventToSession(sessionId: string, event: SessionChatEvent): void {
-  if (!sessionId) return;
-  const state = sessionStore.getState();
-  const current = state.messagesBySession.get(sessionId) ?? [];
-  const result = applyChatEvent(current, sessionId, event);
-  const updates: Partial<SessionStoreState> = {};
-  if (result.messages) {
-    const messagesBySession = new Map(state.messagesBySession);
-    messagesBySession.set(sessionId, result.messages);
-    updates.messagesBySession = messagesBySession;
-    updates.messagesLoaded = { ...state.messagesLoaded, [sessionId]: true };
-    updates.messagesError = { ...state.messagesError, [sessionId]: null };
-  }
-  if (result.running !== undefined) {
-    updates.runningSessions = { ...state.runningSessions, [sessionId]: result.running };
-  }
+function isChatActivityEvent(event: SessionChatEvent): boolean {
   const canonicalType = typeof event.type === 'string' ? event.type : '';
   const sourceType = typeof event.source_type === 'string' ? event.source_type : canonicalType;
-  const isActivity =
+  return (
     canonicalType === 'user_message' ||
     canonicalType === 'message_delta' ||
     canonicalType === 'tool_call' ||
     sourceType === 'user.message' ||
     sourceType === 'assistant.message_delta' ||
     sourceType === 'tool.execution_start' ||
-    sourceType === 'assistant.turn_start';
-  if (isActivity) {
+    sourceType === 'assistant.turn_start'
+  );
+}
+
+function applyChatEventBatch(sessionId: string, events: SessionChatEvent[]): void {
+  if (!sessionId || events.length === 0) return;
+  const state = sessionStore.getState();
+  let messages = state.messagesBySession.get(sessionId) ?? [];
+  let messagesApplied = false;
+  let running: boolean | undefined;
+  let sessionTitle: string | undefined;
+  let activity = false;
+  for (const event of events) {
+    const result = applyChatEvent(messages, sessionId, event);
+    if (result.messages) {
+      messages = result.messages;
+      messagesApplied = true;
+    }
+    if (result.running !== undefined) running = result.running;
+    if (result.sessionTitle) sessionTitle = result.sessionTitle;
+    if (isChatActivityEvent(event)) activity = true;
+  }
+  const updates: Partial<SessionStoreState> = {};
+  if (messagesApplied) {
+    const messagesBySession = new Map(state.messagesBySession);
+    messagesBySession.set(sessionId, messages);
+    updates.messagesBySession = messagesBySession;
+    updates.messagesLoaded = { ...state.messagesLoaded, [sessionId]: true };
+    updates.messagesError = { ...state.messagesError, [sessionId]: null };
+  }
+  if (running !== undefined) {
+    updates.runningSessions = { ...state.runningSessions, [sessionId]: running };
+  }
+  if (activity) {
     updates.sendErrors = { ...state.sendErrors, [sessionId]: null };
   }
-  if (Object.keys(updates).length > 0) sessionStore.setState(updates);
-  if (result.sessionTitle) updateSessionLocal(sessionId, { title: result.sessionTitle });
-  if (result.running === true) {
-    updateSessionLocal(sessionId, { status: 'working', isRunning: true, hasUnread: false });
-    const readStates = new Map(sessionStore.getState().readStates);
-    const session = sessionStore.getState().sessions.get(sessionId);
-    if (session && session.hasUnread) readStates.set(sessionId, { session_id: sessionId, is_read: true, host_id: 'local', updated_at: new Date().toISOString() });
-    if (readStates.size !== sessionStore.getState().readStates.size) sessionStore.setState({ readStates });
+  const existingSession = state.sessions.get(sessionId);
+  const sessionPatch: Partial<SessionRecordState> = {};
+  if (sessionTitle) sessionPatch.title = sessionTitle;
+  if (running === true) {
+    sessionPatch.status = 'working';
+    sessionPatch.isRunning = true;
+    sessionPatch.hasUnread = false;
   }
+  if (existingSession && patchChangesSession(existingSession, sessionPatch)) {
+    const sessions = new Map(state.sessions);
+    sessions.set(sessionId, { ...existingSession, ...sessionPatch });
+    updates.sessions = sessions;
+  }
+  if (running === true && existingSession?.hasUnread) {
+    const readStates = new Map(state.readStates);
+    readStates.set(sessionId, {
+      session_id: sessionId,
+      is_read: true,
+      host_id: 'local',
+      updated_at: new Date().toISOString(),
+    });
+    updates.readStates = readStates;
+  }
+  if (Object.keys(updates).length > 0) sessionStore.setState(updates);
+}
+
+const pendingChatEvents = new Map<string, SessionChatEvent[]>();
+let chatFlushScheduled = false;
+
+export function flushChatEventQueue(): void {
+  chatFlushScheduled = false;
+  if (pendingChatEvents.size === 0) return;
+  const batches = Array.from(pendingChatEvents.entries());
+  pendingChatEvents.clear();
+  for (const [sessionId, events] of batches) applyChatEventBatch(sessionId, events);
+}
+
+function scheduleChatEventFlush(): void {
+  if (chatFlushScheduled) return;
+  chatFlushScheduled = true;
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => flushChatEventQueue());
+    return;
+  }
+  queueMicrotask(() => flushChatEventQueue());
+}
+
+function applyChatEventToSession(sessionId: string, event: SessionChatEvent): void {
+  if (!sessionId) return;
+  const queued = pendingChatEvents.get(sessionId);
+  if (queued) queued.push(event);
+  else pendingChatEvents.set(sessionId, [event]);
+  scheduleChatEventFlush();
 }
 
 async function setSessionPreferences(sessionId: string, update: SessionPreferencesUpdate): Promise<void> {
@@ -1272,6 +1369,7 @@ export const sessionActions = {
   revertFiles,
   loadModels,
   applyChatEventToSession,
+  flushChatEventQueue,
   setSessionPreferences,
   setSessionPinned,
   setSessionReadState,
@@ -1460,6 +1558,7 @@ function handleSessionEventFrame(event: Record<string, unknown>): void {
 
   const phase = typeof data.phase === 'string' ? data.phase : undefined;
   if ((innerType === 'status' && phase === 'idle') || sourceType === 'session.idle') {
+    flushChatEventQueue();
     const interrupted = data.interrupted === true;
     updateSessionLocal(sessionId, {
       isRunning: false,
@@ -1471,6 +1570,7 @@ function handleSessionEventFrame(event: Record<string, unknown>): void {
       if (sessionStore.getState().messagesLoaded[sessionId]) void loadSessionMessages(sessionId, true);
     }, 180);
   } else if (innerType === 'status' && phase === 'aborted') {
+    flushChatEventQueue();
     updateSessionLocal(sessionId, {
       isRunning: false,
       isLoading: false,
