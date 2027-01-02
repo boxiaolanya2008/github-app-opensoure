@@ -5,6 +5,12 @@
 > 上一版计划归档于 [PLAN-v3-archive.md](PLAN-v3-archive.md)；对应规格归档于 [SPEC-v3-archive.md](SPEC-v3-archive.md)。
 > SW7 子系统登记：[docs/subsystems/108-sw7-conversation-fixes.md](subsystems/108-sw7-conversation-fixes.md)；
 > 调研：[docs/research/108-sw7-conversation-fixes.md](research/108-sw7-conversation-fixes.md)。
+>
+> **真实数据约束（2027-01-02 看板 #61，对全部 worker 生效）**：PLAN v2 中「空态改为真实引导/演示数据/完整交互」的
+> 「演示数据」表述作废，统一改为**真实数据 + 真实空态**。禁止任何虚拟/假造数据（mock / demo / sample / 硬编码占位）
+> 填入页面或补齐功能：前端接真实后端命令与真实 store 状态，后端缺失的命令/持久化/事件要真正补上；确实无数据时只
+> 显示真实空态与可执行入口，不得伪造记录。下方 2026-12-30 宣传片计划里的「演示用 LLM / 演示 SQLite」只服务于离线
+> 录屏脚本的临时目录（`os.tmpdir()`），不是产品页面数据来源，也不得被任何页面读取或回退。
 
 ## SW7 对话界面修复（2027-01-02，已批准并合并）
 
@@ -41,12 +47,17 @@
 - 文档无残留旧描述：状态栏 `Stop`/`Retry`、`MAX_TOOL_ROUNDS` / 12 轮上限、编辑前 `EditMessageDialog` 二选一、`message_completed` 驱动会话结束。
 - `npx vitest run tests/round18-conventions.test.ts tests/s18-swarm-mcp-docs.test.ts` 不回归。
 - issue #682 / #684 / #685 / #689 与 PR #681 / #683 / #686 / #687 / #688 在 `docs/ISSUES.md` / `docs/PR.md` 登记；CHANGELOG 新增 `## [3.15.0] - 2027-01-02`。
+- PLAN v2（2027-01-02，20 个 worker）的验收中「页面与功能无占位空壳，空态改为真实引导/演示数据/完整交互」以本文件顶部
+  「真实数据约束」为准：只允许真实数据 + 真实空态；「演示数据」表述作废。
 
 ---
 
 # PLAN（历史）— 桌面端应用宣传片制作（Promo Video，2026-12-30）
 
 > 以下为 2026-12-30 的宣传片计划原文，当前不再作为生效计划；SW7 段落见上方。
+> 注意：其中「演示用 LLM」「演示用 SQLite」「mock LLM」等描述只属于离线录屏脚本（`scripts/promo/`），
+> 在系统临时目录内自行生成、不触碰用户真实数据库、也不被任何产品页面读取；按顶部「真实数据约束」，产品页面不得
+> 以其作为数据来源或回退。
 
 ## 目标
 

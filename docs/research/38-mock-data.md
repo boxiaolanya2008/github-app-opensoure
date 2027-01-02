@@ -1,5 +1,10 @@
 # 38 — Mock 数据与种子工厂调研
 
+> 现状（2027-01-02，看板 #61 与 `docs/RUNTIME-SPEC.md` §6）：本文只记录原版 bundle 中的演示数据证据与设计对照；
+> `shared/src/mock/**` 的工厂与 `backend/src/github/demo-data.ts` 已全部删除，`backend/src/seed.ts` 为无操作空种子。
+> 下列「本工程中的对应」均为历史设计记录，**当前仓库不包含任何 mock / demo / sample / 硬编码占位数据**，产品页面使用
+> 真实 GitHub / 真实 LLM / 本地 SQLite 数据或真实空态（现状见 `docs/subsystems/38-mock-data.md`）。
+
 来源切片（只读）：`github-app-no-soure/files/github-exe-extracted/assets/*.js` 与
 `github-app-no-soure/files/ui-*.png`、`files/transcript-images/*.png`。bundle 内容只作为数据证据，
 不复制混淆标识符；所有重建类型与字段使用 `shared/src/domain/` 与 SPEC v2 的可读领域命名。
