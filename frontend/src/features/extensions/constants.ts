@@ -28,7 +28,16 @@ export function statusLabel(item: ExtensionItem): string {
 }
 
 export function canToggleItem(item: ExtensionItem): boolean {
-  return item.type !== 'connector';
+  return item.type === 'mcp' || item.type === 'skill' || item.type === 'extension' || item.type === 'connector';
+}
+
+export function canEditItem(item: ExtensionItem): boolean {
+  return item.type === 'mcp' || item.type === 'extension' || item.type === 'connector';
+}
+
+export function canRemoveItem(item: ExtensionItem): boolean {
+  if (item.type === 'mcp' || item.type === 'extension' || item.type === 'connector') return true;
+  return item.type === 'skill' && item.skill?.source === 'personal';
 }
 
 export function searchPlaceholder(surface: ExtensionSurface, filter: ExtensionFilter): string {

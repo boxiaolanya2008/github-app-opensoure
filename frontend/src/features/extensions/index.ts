@@ -5,6 +5,8 @@ export { ToggleSwitch } from './ToggleSwitch';
 export { Modal } from './Modal';
 export { PopoverMenu } from './PopoverMenu';
 export { McpServerDialog } from './McpServerDialog';
+export { ConnectorDialog } from './ConnectorDialog';
+export { SkillDialog } from './SkillDialog';
 export { ExtensionEntryDialog } from './ExtensionEntryDialog';
 export { ItemDetailsDialog } from './ItemDetailsDialog';
 export { MarketplaceSearch } from './MarketplaceSearch';

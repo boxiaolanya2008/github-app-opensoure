@@ -21,20 +21,27 @@ import {
   extensionSelectors,
   extensionStore,
   loadExtensions,
+  refreshExtensionStatus,
+  removeConnector,
   removeExtensionEntry,
   removeMcpServer,
+  removeSkill,
+  saveConnector,
   saveExtensionEntry,
   saveMcpServer,
+  saveSkill,
   toggleItem,
   useExtensionStore,
 } from '@/stores/extensionStore';
 import { searchAriaLabel, searchPlaceholder } from './constants';
+import { ConnectorDialog } from './ConnectorDialog';
 import { ExtensionEntryDialog } from './ExtensionEntryDialog';
 import { ExtensionRow } from './ExtensionRow';
 import { ItemDetailsDialog } from './ItemDetailsDialog';
 import { MarketplaceSearch } from './MarketplaceSearch';
 import { McpServerDialog } from './McpServerDialog';
 import { PopoverMenu, type PopoverAction } from './PopoverMenu';
+import { SkillDialog } from './SkillDialog';
 
 function SectionHeader({
   id,
@@ -112,6 +119,7 @@ export function ExtensionsView() {
   const error = useExtensionStore(extensionSelectors.error);
   const actionError = useExtensionStore(extensionSelectors.actionError);
   const connectorNote = useExtensionStore(extensionSelectors.connectorNote);
+  const refreshing = useExtensionStore(extensionSelectors.refreshing);
 
   useEffect(() => {
     const unbind = bindExtensionEvents();
@@ -161,6 +169,19 @@ export function ExtensionsView() {
   const handleEdit = (item: ExtensionItem) => {
     if (item.type === 'mcp') openDialog({ kind: 'edit-mcp', itemId: item.id });
     else if (item.type === 'extension') openDialog({ kind: 'edit-entry', itemId: item.id });
+    else if (item.type === 'connector') openDialog({ kind: 'edit-connector', itemId: item.id });
+    else if (item.type === 'skill' && item.skill?.source === 'personal') {
+      openDialog({
+        kind: 'skill-form',
+        itemId: item.id,
+        prefill: {
+          name: item.name,
+          description: item.description,
+          argumentHint: item.skill.argumentHint,
+          body: item.skill.body ?? '',
+        },
+      });
+    }
   };
 
   const handleDetails = (item: ExtensionItem) => openDialog({ kind: 'details', itemId: item.id });
@@ -168,6 +189,8 @@ export function ExtensionsView() {
   const handleRemove = (item: ExtensionItem) => {
     if (item.type === 'mcp') void removeMcpServer(item);
     else if (item.type === 'extension') void removeExtensionEntry(item);
+    else if (item.type === 'connector') void removeConnector(item);
+    else if (item.type === 'skill') void removeSkill(item);
   };
 
   const handleSubmitMcp = (params: { id?: string; name: string; config: Parameters<typeof saveMcpServer>[0]['config'] }) =>
@@ -175,10 +198,13 @@ export function ExtensionsView() {
 
   const handleSubmitEntry = (params: Parameters<typeof saveExtensionEntry>[0]) => saveExtensionEntry(params);
 
+  const handleSubmitConnector = (params: { id?: string; name: string; config: Parameters<typeof saveConnector>[0]['config'] }) =>
+    saveConnector(params);
+
+  const handleSubmitSkill = (params: Parameters<typeof saveSkill>[0]) => saveSkill(params);
+
   const dialogItem =
-    dialog && (dialog.kind === 'edit-mcp' || dialog.kind === 'edit-entry' || dialog.kind === 'details')
-      ? items.find((item) => item.id === dialog.itemId) ?? null
-      : null;
+    dialog && 'itemId' in dialog && dialog.itemId ? items.find((item) => item.id === dialog.itemId) ?? null : null;
 
   const addActions: PopoverAction[] = [
     {
@@ -187,6 +213,22 @@ export function ExtensionsView() {
       onClick: () => {
         setSurface('installed');
         openDialog({ kind: 'add-mcp' });
+      },
+    },
+    {
+      key: 'connector',
+      label: 'Connector…',
+      onClick: () => {
+        setSurface('installed');
+        openDialog({ kind: 'add-connector' });
+      },
+    },
+    {
+      key: 'skill',
+      label: 'Skill…',
+      onClick: () => {
+        setSurface('installed');
+        openDialog({ kind: 'skill-form' });
       },
     },
     {
@@ -202,6 +244,10 @@ export function ExtensionsView() {
   const retryLoad = () => {
     extensionStore.setState({ status: 'idle' });
     void loadExtensions();
+  };
+
+  const handleRefresh = () => {
+    void refreshExtensionStatus();
   };
 
   const browseCatalog = () => setSurface('discover');
@@ -262,6 +308,15 @@ export function ExtensionsView() {
               ) : null}
             </div>
             <div className="flex shrink-0 items-center gap-2 @max-[26rem]:max-w-full @max-[26rem]:flex-wrap @max-[26rem]:justify-end">
+              <button
+                type="button"
+                onClick={handleRefresh}
+                disabled={refreshing || status === 'loading'}
+                aria-label="Refresh extension status"
+                className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-medium border border-default bg-button-default-rest px-2 text-body-ui font-medium text-default hover:bg-button-default-hover disabled:opacity-60"
+              >
+                {refreshing ? 'Refreshing…' : 'Refresh'}
+              </button>
               <PopoverMenu
                 label="Add extension"
                 testId="extensions-add-menu-trigger"
@@ -355,7 +410,11 @@ export function ExtensionsView() {
                     ? { label: 'Add MCP server', onClick: () => openDialog({ kind: 'add-mcp' }) }
                     : type === 'extension'
                       ? { label: 'Add extension', onClick: () => openDialog({ kind: 'add-entry' }) }
-                      : undefined;
+                      : type === 'connector'
+                        ? { label: 'Add connector', onClick: () => openDialog({ kind: 'add-connector' }) }
+                        : type === 'skill'
+                          ? { label: 'Add skill', onClick: () => openDialog({ kind: 'skill-form' }) }
+                          : undefined;
                 const headingId = `installed-${type}-heading`;
                 return (
                   <section key={type} className="flex flex-col" aria-labelledby={headingId}>
@@ -408,6 +467,15 @@ export function ExtensionsView() {
       ) : null}
       {dialog?.kind === 'edit-entry' && dialogItem ? (
         <ExtensionEntryDialog item={dialogItem} onSubmit={handleSubmitEntry} onClose={closeDialog} />
+      ) : null}
+      {dialog?.kind === 'add-connector' ? (
+        <ConnectorDialog item={null} onSubmit={handleSubmitConnector} onClose={closeDialog} />
+      ) : null}
+      {dialog?.kind === 'edit-connector' && dialogItem ? (
+        <ConnectorDialog item={dialogItem} onSubmit={handleSubmitConnector} onClose={closeDialog} />
+      ) : null}
+      {dialog?.kind === 'skill-form' ? (
+        <SkillDialog item={dialog.itemId ? dialogItem : null} prefill={dialog.prefill} onSubmit={handleSubmitSkill} onClose={closeDialog} />
       ) : null}
       {dialog?.kind === 'details' && dialogItem ? (
         <ItemDetailsDialog

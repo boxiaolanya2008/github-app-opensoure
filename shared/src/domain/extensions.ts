@@ -12,6 +12,8 @@ export type SkillSource = 'personal' | 'project';
 
 export type ExtensionEntryKind = 'local' | 'remote';
 
+export type ConnectorTransport = 'http' | 'sse';
+
 export interface McpServerConfig {
   type: McpTransportType;
   command?: string;
@@ -32,11 +34,36 @@ export interface SkillDetails {
   source: SkillSource;
   path: string;
   argumentHint?: string;
+  body?: string;
 }
 
 export interface ExtensionEntryDetails {
   kind: ExtensionEntryKind;
   location: string;
+}
+
+export interface ConnectorConfig {
+  transport: ConnectorTransport;
+  url: string;
+  headers?: Record<string, string>;
+  timeout?: number;
+}
+
+export interface ConnectorDetails {
+  config: ConnectorConfig;
+  status: McpServerStatus;
+  error?: string;
+}
+
+export interface ConnectorRecord {
+  id: string;
+  name: string;
+  rawName: string;
+  description: string;
+  config: ConnectorConfig;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface ExtensionItem {
@@ -54,6 +81,7 @@ export interface ExtensionItem {
   mcp?: McpServerDetails;
   skill?: SkillDetails;
   extension?: ExtensionEntryDetails;
+  connector?: ConnectorDetails;
 }
 
 export interface McpServerRecord {
@@ -145,7 +173,19 @@ export function extensionEmptyMessage(type: ExtensionType): string {
 }
 
 export const CONNECTORS_UNAVAILABLE_NOTE =
-  'No connectors are configured. Connectors require an external service account and none is set up in this workspace.';
+  'No connectors are configured. Add an HTTP or SSE connector endpoint to make an external service available to agents.';
+
+export const CONNECTOR_TRANSPORTS: ConnectorTransport[] = ['http', 'sse'];
+
+export const CONNECTOR_TRANSPORT_LABELS: Record<ConnectorTransport, string> = {
+  http: 'HTTP',
+  sse: 'SSE',
+};
+
+export const CONNECTOR_TRANSPORT_DESCRIPTIONS: Record<ConnectorTransport, string> = {
+  http: 'Connects to a remote connector endpoint over Streamable HTTP.',
+  sse: 'Connects to a remote connector endpoint over Server-Sent Events.',
+};
 
 export const MCP_TRANSPORT_TYPES: McpTransportType[] = ['local', 'http', 'sse'];
 
@@ -183,11 +223,15 @@ export const EXTENSION_COMMANDS = {
   unsubscribeMcpStatus: 'unsubscribe_mcp_status',
   skillsList: 'skills_list',
   skillsSetEnabled: 'skills_set_enabled',
+  skillsDelete: 'skills_delete',
   entriesList: 'extensions_entries_list',
   entrySave: 'extensions_entry_save',
   entryRemove: 'extensions_entry_remove',
   entrySetEnabled: 'extensions_entry_set_enabled',
   connectorsList: 'connectors_list',
+  connectorSave: 'connectors_save',
+  connectorRemove: 'connectors_remove',
+  connectorToggle: 'connectors_toggle',
   marketplaceSearch: 'extensions_marketplace_search',
 } as const;
 
@@ -215,7 +259,11 @@ export interface ConnectorsResponse {
 
 export interface MarketplaceSearchResponse {
   items: MarketplaceRepository[];
+  page: number;
+  hasMore: boolean;
 }
+
+export const MARKETPLACE_PAGE_SIZE = 20;
 
 export function filterMatchesType(item: ExtensionItem, filter: ExtensionFilter): boolean {
   if (filter === 'all') return true;
