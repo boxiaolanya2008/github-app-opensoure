@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { formatLanguage, writeClipboard } from '@/features/markdown/CodeBlock';
 import { MathExpression } from '@/features/markdown/math';
 import {
@@ -37,6 +37,45 @@ function isExternalHref(href: string): boolean {
 
 const FENCE_LINE_RE = /^\s{0,3}(`{3,}|~{3,})/;
 const FENCE_CLOSE_RE = /^\s{0,3}(`{3,}|~{3,})\s*$/;
+
+const SOURCE_CACHE_LIMIT = 64;
+const PARSE_CACHE_LIMIT = 48;
+const sourceCache = new Map<string, string>();
+const blockCache = new Map<string, BlockNode[]>();
+
+function cacheGet<T>(cache: Map<string, T>, key: string): T | undefined {
+  const hit = cache.get(key);
+  if (hit === undefined) return undefined;
+  cache.delete(key);
+  cache.set(key, hit);
+  return hit;
+}
+
+function cacheSet<T>(cache: Map<string, T>, key: string, value: T, limit: number): void {
+  cache.delete(key);
+  cache.set(key, value);
+  while (cache.size > limit) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
+function normalizeCached(raw: string): string {
+  const hit = cacheGet(sourceCache, raw);
+  if (hit !== undefined) return hit;
+  const normalized = normalizeMarkdownSource(raw);
+  cacheSet(sourceCache, raw, normalized, SOURCE_CACHE_LIMIT);
+  return normalized;
+}
+
+function parseCached(source: string): BlockNode[] {
+  const hit = cacheGet(blockCache, source);
+  if (hit !== undefined) return hit;
+  const blocks = parseMarkdown(source);
+  cacheSet(blockCache, source, blocks, PARSE_CACHE_LIMIT);
+  return blocks;
+}
 
 export function normalizeMarkdownSource(raw: string): string {
   const lines = raw.replace(/\r\n?/g, '\n').split('\n');
@@ -180,7 +219,7 @@ function CheckIcon() {
 const CODE_SIZE_CLASS = 'text-code-block leading-code-block';
 const COLLAPSIBLE_LINE_LIMIT = 24;
 
-function CodeBlockView({
+const CodeBlockView = memo(function CodeBlockView({
   code,
   language,
   showLineNumbers = false,
@@ -302,7 +341,7 @@ function CodeBlockView({
       ) : null}
     </div>
   );
-}
+});
 
 function AlertIcon({ type }: { type: string }) {
   if (type === 'TIP') {
@@ -425,7 +464,7 @@ function renderListItems(items: ListItemNode[], blockKey: string, options: Rende
   });
 }
 
-function TableBlock({ block, blockKey }: { block: Extract<BlockNode, { type: 'table' }>; blockKey: string }) {
+const TableBlock = memo(function TableBlock({ block, blockKey }: { block: Extract<BlockNode, { type: 'table' }>; blockKey: string }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const tableRef = useRef<HTMLTableElement>(null);
   const [overflowing, setOverflowing] = useState(false);
@@ -479,7 +518,7 @@ function TableBlock({ block, blockKey }: { block: Extract<BlockNode, { type: 'ta
       </table>
     </div>
   );
-}
+});
 
 interface RenderOptions {
   showLineNumbers: boolean;
@@ -553,6 +592,112 @@ function renderBlock(block: BlockNode, key: string, options: RenderOptions): Rea
   }
 }
 
+const BLOCK_RENDER_SUBCACHE_LIMIT = 8;
+const blockRenderCache = new WeakMap<BlockNode, Map<string, ReactNode>>();
+
+function renderBlockCached(block: BlockNode, key: string, options: RenderOptions): ReactNode {
+  const cacheKey = `${key}|${options.showLineNumbers ? '1' : '0'}${options.collapsibleCode ? '1' : '0'}`;
+  let entry = blockRenderCache.get(block);
+  const hit = entry?.get(cacheKey);
+  if (hit !== undefined) return hit;
+  const node = renderBlock(block, key, options);
+  if (node !== null && node !== undefined) {
+    if (!entry) {
+      entry = new Map();
+      blockRenderCache.set(block, entry);
+    }
+    entry.set(cacheKey, node);
+    while (entry.size > BLOCK_RENDER_SUBCACHE_LIMIT) {
+      const oldest = entry.keys().next().value;
+      if (oldest === undefined) break;
+      entry.delete(oldest);
+    }
+  }
+  return node;
+}
+
+function inlineEquals(a: InlineNode[], b: InlineNode[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i];
+    const right = b[i];
+    if (left.type !== right.type) return false;
+    switch (left.type) {
+      case 'text':
+      case 'code':
+        if (left.text !== (right as typeof left).text) return false;
+        break;
+      case 'break':
+        break;
+      case 'image': {
+        const other = right as typeof left;
+        if (left.src !== other.src || left.alt !== other.alt || left.title !== other.title) return false;
+        break;
+      }
+      case 'math': {
+        const other = right as typeof left;
+        if (left.text !== other.text || left.display !== other.display) return false;
+        break;
+      }
+      case 'link': {
+        const other = right as typeof left;
+        if (left.href !== other.href || left.title !== other.title) return false;
+        if (!inlineEquals(left.children, other.children)) return false;
+        break;
+      }
+      case 'strong':
+      case 'emphasis':
+      case 'delete':
+        if (!inlineEquals(left.children, (right as typeof left).children)) return false;
+        break;
+    }
+  }
+  return true;
+}
+
+function blockEquals(a: BlockNode, b: BlockNode): boolean {
+  if (a === b) return true;
+  if (a.type !== b.type) return false;
+  switch (a.type) {
+    case 'heading':
+      return a.depth === (b as typeof a).depth && inlineEquals(a.children, (b as typeof a).children);
+    case 'paragraph':
+      return inlineEquals(a.children, (b as typeof a).children);
+    case 'code': {
+      const other = b as typeof a;
+      return a.language === other.language && a.code === other.code;
+    }
+    case 'hr':
+      return true;
+    case 'math':
+      return a.text === (b as typeof a).text;
+    case 'blockquote': {
+      const other = b as typeof a;
+      return other.children.length === a.children.length && a.children.every((child, i) => blockEquals(child, other.children[i]));
+    }
+    case 'list': {
+      const other = b as typeof a;
+      if (a.ordered !== other.ordered || a.start !== other.start || a.items.length !== other.items.length) return false;
+      return a.items.every((item, i) => {
+        const peer = other.items[i];
+        if (item.checked !== peer.checked || item.tight !== peer.tight) return false;
+        return item.children.length === peer.children.length && item.children.every((child, j) => blockEquals(child, peer.children[j]));
+      });
+    }
+    case 'table': {
+      const other = b as typeof a;
+      if (a.align.length !== other.align.length || a.head.length !== other.head.length || a.rows.length !== other.rows.length) return false;
+      if (!a.align.every((align, i) => align === other.align[i])) return false;
+      if (!a.head.every((cell, i) => inlineEquals(cell, other.head[i]))) return false;
+      return a.rows.every(
+        (row, i) =>
+          row.length === other.rows[i].length && row.every((cell, j) => inlineEquals(cell, other.rows[i][j])),
+      );
+    }
+  }
+}
+
 export interface MarkdownLiteProps {
   text: string;
   className?: string;
@@ -568,8 +713,18 @@ export function MarkdownLite({
   showLineNumbers = false,
   collapsibleCode = false,
 }: MarkdownLiteProps) {
-  const source = useMemo(() => normalizeMarkdownSource(text), [text]);
-  const blocks = useMemo(() => parseMarkdown(source), [source]);
+  const prevBlocksRef = useRef<BlockNode[]>([]);
+  const source = useMemo(() => normalizeCached(text), [text]);
+  const blocks = useMemo(() => {
+    const parsed = parseCached(source);
+    const prev = prevBlocksRef.current;
+    const merged =
+      parsed.length === prev.length
+        ? parsed.map((block, index) => (blockEquals(block, prev[index]) ? prev[index] : block))
+        : parsed;
+    prevBlocksRef.current = merged;
+    return merged;
+  }, [source]);
   const options = useMemo<RenderOptions>(
     () => ({ showLineNumbers, collapsibleCode }),
     [showLineNumbers, collapsibleCode],
@@ -579,7 +734,7 @@ export function MarkdownLite({
       className={`prose prose-sm w-full min-w-0 max-w-none text-default [&_.katex-display]:overflow-x-auto [&_.katex-display]:overflow-y-hidden${className ? ` ${className}` : ''}`}
       data-markdown-root=""
     >
-      {blocks.map((block, index) => renderBlock(block, `b${index}`, options))}
+      {blocks.map((block, index) => renderBlockCached(block, `b${index}`, options))}
       {streaming ? (
         <span
           data-streaming-cursor=""
