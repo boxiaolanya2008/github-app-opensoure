@@ -302,12 +302,12 @@ export function ConversationFilePreview({
       <div className="overflow-auto" style={{ maxHeight: bodyMaxHeight }} data-testid="conversation-file-preview-code">
         <div className="flex min-w-max font-mono text-code-block leading-code-block">
           <div
-            className="sticky left-0 shrink-0 select-none bg-[var(--background-color-diffBlob-normalNum)] text-right text-muted"
+            className="sticky left-0 shrink-0 select-none whitespace-nowrap bg-[var(--background-color-diffBlob-normalNum)] text-right text-muted"
             aria-hidden="true"
             data-testid="conversation-file-preview-line-numbers"
           >
             {tokens.map((_, index) => (
-              <div key={index} className="px-2 tabular-nums">
+              <div key={index} className="min-h-[1lh] whitespace-nowrap px-2 tabular-nums">
                 {lineStart + index}
               </div>
             ))}
