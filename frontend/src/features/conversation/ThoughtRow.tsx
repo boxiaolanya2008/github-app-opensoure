@@ -1,4 +1,4 @@
-import { type CSSProperties, type ReactNode, useEffect, useState, useSyncExternalStore } from 'react';
+import { type CSSProperties, type ReactNode, memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useSetting } from '@/stores/settingsStore';
 import { ConversationTreeLine } from './ConversationTreeLine';
 import { CONVERSATION_ICON_SIZE, ChevronRightIcon, ThoughtBalloonIcon } from './icons';
@@ -183,6 +183,8 @@ function defaultReasoningToggleShortcut(): string {
   return /Mac|iPhone|iPad/i.test(platform) ? 'Ctrl+T' : 'Ctrl+Alt+R';
 }
 
+const MemoMarkdownLite = memo(MarkdownLite);
+
 function ShimmerLabel({ text }: { text: string }) {
   const spread = Math.max(24, Math.round(text.length * 2));
   const style = {
@@ -252,7 +254,7 @@ export interface ReasoningActivityRowProps {
   treeLineClassName?: string;
 }
 
-export function ReasoningActivityRow({
+function ReasoningActivityRowComponent({
   content,
   isActive = false,
   collapsed,
@@ -273,10 +275,14 @@ export function ReasoningActivityRow({
   );
   const [shortcutHintVisible, setShortcutHintVisible] = useState(false);
 
-  const normalized = normalizeReasoningMarkdown(content);
+  const normalized = useMemo(() => normalizeReasoningMarkdown(content), [content]);
   const hasContent = normalized !== null;
-  const summary = isActive && collapsed ? reasoningSummary(content) : null;
-  const shortcut = shortcutLabel ?? defaultReasoningToggleShortcut();
+  const summary = useMemo(
+    () => (isActive && collapsed ? reasoningSummary(content) : null),
+    [content, isActive, collapsed],
+  );
+  const defaultShortcut = useMemo(() => defaultReasoningToggleShortcut(), []);
+  const shortcut = shortcutLabel ?? defaultShortcut;
 
   useEffect(() => {
     if (!isActive || !collapsed || !hasContent || expandedEver || !shortcut) {
@@ -287,17 +293,17 @@ export function ReasoningActivityRow({
     return () => window.clearTimeout(timer);
   }, [isActive, collapsed, hasContent, expandedEver, shortcut]);
 
-  if (!hasContent) return null;
-
   const label = isActive
     ? 'Thinking'
     : (formatDurationMs(durationMs) ?? formatDurationMs(thoughtMs) ?? formatThoughtDuration(startedAt, completedAt));
   const expanded = !collapsed;
 
-  const handleToggle = () => {
+  const handleToggle = useCallback(() => {
     if (collapsed) markReasoningExpanded();
     onCollapsedChange(!collapsed);
-  };
+  }, [collapsed, onCollapsedChange]);
+
+  if (!hasContent) return null;
 
   return (
     <div
@@ -343,13 +349,35 @@ export function ReasoningActivityRow({
       <CollapsiblePanel open={expanded}>
         <div className="pb-1.5" data-testid="assistant-reasoning-body" data-selectable="true">
           <div className="ml-[6.5px] border-l border-muted pl-4">
-            <MarkdownLite text={normalized ?? ''} streaming={isActive} className={REASONING_MARKDOWN_CLASS} />
+            <MemoMarkdownLite text={normalized ?? ''} streaming={isActive} className={REASONING_MARKDOWN_CLASS} />
           </div>
         </div>
       </CollapsiblePanel>
     </div>
   );
 }
+
+export function areReasoningActivityRowPropsEqual(
+  prev: ReasoningActivityRowProps,
+  next: ReasoningActivityRowProps,
+): boolean {
+  return (
+    prev.content === next.content &&
+    (prev.isActive ?? false) === (next.isActive ?? false) &&
+    prev.collapsed === next.collapsed &&
+    prev.onCollapsedChange === next.onCollapsedChange &&
+    prev.startedAt === next.startedAt &&
+    prev.completedAt === next.completedAt &&
+    prev.durationMs === next.durationMs &&
+    prev.thoughtMs === next.thoughtMs &&
+    prev.announcementId === next.announcementId &&
+    prev.shortcutLabel === next.shortcutLabel &&
+    (prev.treeLine ?? false) === (next.treeLine ?? false) &&
+    prev.treeLineClassName === next.treeLineClassName
+  );
+}
+
+export const ReasoningActivityRow = memo(ReasoningActivityRowComponent, areReasoningActivityRowPropsEqual);
 
 export interface ThoughtRowProps {
   content: string;
@@ -366,7 +394,24 @@ export interface ThoughtRowProps {
   treeLineClassName?: string;
 }
 
-export function ThoughtRow({
+export function areThoughtRowPropsEqual(prev: ThoughtRowProps, next: ThoughtRowProps): boolean {
+  return (
+    prev.content === next.content &&
+    (prev.isActive ?? false) === (next.isActive ?? false) &&
+    prev.startedAt === next.startedAt &&
+    prev.completedAt === next.completedAt &&
+    prev.durationMs === next.durationMs &&
+    prev.thoughtMs === next.thoughtMs &&
+    prev.defaultCollapsed === next.defaultCollapsed &&
+    prev.announcementId === next.announcementId &&
+    prev.createdAt === next.createdAt &&
+    prev.shortcutLabel === next.shortcutLabel &&
+    (prev.treeLine ?? false) === (next.treeLine ?? false) &&
+    prev.treeLineClassName === next.treeLineClassName
+  );
+}
+
+function ThoughtRowComponent({
   content,
   isActive = false,
   startedAt,
@@ -417,5 +462,7 @@ export function ThoughtRow({
     </div>
   );
 }
+
+export const ThoughtRow = memo(ThoughtRowComponent, areThoughtRowPropsEqual);
 
 export default ThoughtRow;

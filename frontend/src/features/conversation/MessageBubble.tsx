@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { CheckIcon, CONVERSATION_ICON_SIZE, CopyIcon, EditIcon } from './icons';
 import { MarkdownLite } from './MarkdownLite';
 import { formatFullTimestamp, formatTimestamp } from './format';
@@ -52,6 +52,48 @@ const ATTACHMENT_CHIP_CLASS =
 const ATTACHMENT_NAME_CLASS = 'max-w-[200px] truncate';
 
 const IMAGE_EXTENSION_PATTERN = /\.(png|jpe?g|gif|webp|bmp|avif|svg)(?:$|[?#])/i;
+
+const MemoMarkdownLite = memo(MarkdownLite);
+
+function attachmentsEqual(prev?: ConversationAttachment[], next?: ConversationAttachment[]): boolean {
+  if (prev === next) return true;
+  if (!prev || !next || prev.length !== next.length) return false;
+  for (let index = 0; index < prev.length; index += 1) {
+    const a = prev[index];
+    const b = next[index];
+    if (a === b) continue;
+    if (
+      a.id !== b.id ||
+      a.name !== b.name ||
+      a.filename !== b.filename ||
+      a.path !== b.path ||
+      a.mimeType !== b.mimeType ||
+      a.mime !== b.mime ||
+      a.dataUrl !== b.dataUrl ||
+      a.url !== b.url ||
+      a.thumbnail !== b.thumbnail ||
+      a.kind !== b.kind ||
+      a.size !== b.size
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function areMessageBubblePropsEqual(prev: MessageBubbleProps, next: MessageBubbleProps): boolean {
+  return (
+    prev.role === next.role &&
+    prev.content === next.content &&
+    prev.messageId === next.messageId &&
+    prev.createdAt === next.createdAt &&
+    prev.streaming === next.streaming &&
+    prev.status === next.status &&
+    prev.className === next.className &&
+    prev.onEditMessage === next.onEditMessage &&
+    attachmentsEqual(prev.attachments, next.attachments)
+  );
+}
 
 function attachmentImageSrc(attachment: ConversationAttachment): string | undefined {
   const candidates = [attachment.thumbnail, attachment.dataUrl, attachment.url];
@@ -193,7 +235,7 @@ function CopyButton({
   );
 }
 
-export function MessageBubble({
+function MessageBubbleComponent({
   role,
   content,
   messageId,
@@ -329,7 +371,7 @@ export function MessageBubble({
               onDoubleClick={editable && !editing ? startEditing : undefined}
               className={`${USER_BUBBLE_BASE_CLASS} ${pending ? USER_BUBBLE_PENDING_CLASS : USER_BUBBLE_DEFAULT_CLASS}`}
             >
-              <MarkdownLite text={content} className={MARKDOWN_ROOT_CLASS} />
+              <MemoMarkdownLite text={content} className={MARKDOWN_ROOT_CLASS} />
               {attachments && attachments.length > 0 ? <UserMessageAttachments attachments={attachments} /> : null}
             </div>
           )}
@@ -392,7 +434,7 @@ export function MessageBubble({
                 Working
               </p>
             ) : (
-              <MarkdownLite text={displayedContent} className={MARKDOWN_ROOT_CLASS} streaming={isStreaming} />
+              <MemoMarkdownLite text={displayedContent} className={MARKDOWN_ROOT_CLASS} streaming={isStreaming} />
             )}
             {!isStreaming && interrupted && content.length > 0 ? (
               <p
@@ -433,5 +475,7 @@ export function MessageBubble({
 
   return null;
 }
+
+export const MessageBubble = memo(MessageBubbleComponent, areMessageBubblePropsEqual);
 
 export default MessageBubble;
