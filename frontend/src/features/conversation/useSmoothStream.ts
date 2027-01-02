@@ -64,6 +64,12 @@ export function useSmoothStream(content: string, streaming: boolean): string {
     }
   }, []);
 
+  const schedule = useCallback(() => {
+    if (rafRef.current !== null) return;
+    lastTsRef.current = 0;
+    rafRef.current = window.requestAnimationFrame(onFrame);
+  }, [onFrame]);
+
   useEffect(() => {
     const previousContent = prevContentRef.current;
     const wasStreaming = wasStreamingRef.current;
@@ -104,11 +110,8 @@ export function useSmoothStream(content: string, streaming: boolean): string {
       return;
     }
 
-    if (lengthRef.current < content.length && rafRef.current === null) {
-      lastTsRef.current = 0;
-      rafRef.current = window.requestAnimationFrame(onFrame);
-    }
-  }, [content, streaming, onFrame]);
+    if (lengthRef.current < content.length) schedule();
+  }, [content, streaming, schedule]);
 
   useEffect(
     () => () => {
