@@ -5,6 +5,7 @@
 export const SESSION_COLLECTION = 'sessions';
 export const SESSION_READ_STATES_KV_KEY = 'sessions:read-states';
 export const SESSION_READ_VISIBILITY_KV_KEY = 'sessions:read-visibility';
+export const SESSION_PENDING_REVERT_KV_KEY = 'sessions:pending-revert';
 
 export const SESSION_COMMANDS = {
   listGeneralChatSessions: 'list_general_chat_sessions',
@@ -651,6 +652,7 @@ export interface RevertSessionFilesParams {
   messageId?: string;
   files?: string[];
   paths?: string[];
+  revertible_files?: Array<string | { path: string }>;
 }
 
 export interface RevertSessionFilesResponse {

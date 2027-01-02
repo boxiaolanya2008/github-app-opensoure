@@ -435,6 +435,79 @@ describe('session_revert_files command', () => {
     await expect(dispatch(SESSION_COMMANDS.revertMessageFiles, { session_id: 'sess-1', message_id: 'nope', files: ['a.txt'] })).rejects.toThrow(/Message not found/);
     await expect(dispatch(SESSION_COMMANDS.revertMessageFiles, { session_id: 'sess-1', files: [] })).rejects.toThrow(/files is required/);
   });
+
+  it('reverts files after session_edit_message already removed the trailing messages', async () => {
+    const existing = join(workDir, 'existing.txt');
+    const created = join(workDir, 'created.txt');
+    writeFileSync(existing, 'after edit', 'utf8');
+    writeFileSync(created, 'brand new', 'utf8');
+    seedBaseline([
+      {
+        id: 'm-tool-1',
+        role: 'tool',
+        kind: 'tool_call',
+        toolName: 'edit_file',
+        toolCallId: 'c1',
+        arguments: { path: 'existing.txt', old_string: 'before', new_string: 'after edit' },
+        fileSnapshots: [{ path: 'existing.txt', root: workDir, existed: true, content: 'before', capturedAt: '2026-12-30T10:00:01.000Z' }],
+        content: '{}',
+        createdAt: '2026-12-30T10:00:01.000Z',
+      },
+      {
+        id: 'm-tool-2',
+        role: 'tool',
+        kind: 'tool_call',
+        toolName: 'write_file',
+        toolCallId: 'c2',
+        arguments: { path: 'created.txt', content: 'brand new' },
+        fileSnapshots: [{ path: 'created.txt', root: workDir, existed: false, capturedAt: '2026-12-30T10:00:02.000Z' }],
+        content: '{}',
+        createdAt: '2026-12-30T10:00:02.000Z',
+      },
+      {
+        id: 'm-assistant',
+        role: 'assistant',
+        kind: 'text',
+        content: 'done',
+        createdAt: '2026-12-30T10:00:03.000Z',
+      },
+    ]);
+    const { dispatch } = createHarness();
+    const edited = await dispatch(SESSION_COMMANDS.editMessage, {
+      session_id: 'sess-1',
+      message_id: 'm-user',
+      text: 'edited',
+      restart: false,
+    });
+    expect(edited.revertible_files).toEqual([{ path: 'existing.txt' }, { path: 'created.txt' }]);
+    expect(storedMessages().some((message) => message.id === 'm-tool-1')).toBe(false);
+
+    const reverted = await dispatch(SESSION_COMMANDS.revertMessageFiles, {
+      session_id: 'sess-1',
+      files: ['created.txt'],
+    });
+    expect(reverted).toEqual({
+      session_id: 'sess-1',
+      reverted_files: [{ path: 'created.txt', action: 'deleted' }],
+      warnings: [],
+    });
+    expect(existsSync(created)).toBe(false);
+    expect(readFileSync(existing, 'utf8')).toBe('after edit');
+
+    const remaining = await dispatch(SESSION_COMMANDS.revertMessageFiles, {
+      session_id: 'sess-1',
+      files: ['existing.txt'],
+    });
+    expect(remaining.reverted_files).toEqual([{ path: 'existing.txt', action: 'restored' }]);
+    expect(readFileSync(existing, 'utf8')).toBe('before');
+
+    const again = await dispatch(SESSION_COMMANDS.revertMessageFiles, {
+      session_id: 'sess-1',
+      files: ['existing.txt'],
+    });
+    expect(again.reverted_files).toEqual([]);
+    expect(again.warnings.some((warning) => String(warning).includes('existing.txt'))).toBe(true);
+  });
 });
 
 describe('session_set_preferences mode and model persistence', () => {
