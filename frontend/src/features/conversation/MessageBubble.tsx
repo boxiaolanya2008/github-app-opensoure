@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckIcon, CONVERSATION_ICON_SIZE, CopyIcon, EditIcon } from './icons';
 import { MarkdownLite } from './MarkdownLite';
 import { formatFullTimestamp, formatTimestamp } from './format';
-import type { ConversationRole } from './types';
+import type { ConversationAttachment, ConversationRole } from './types';
 import { useSmoothStream } from './useSmoothStream';
 
 const MARKDOWN_ROOT_CLASS =
@@ -38,7 +38,84 @@ export interface MessageBubbleProps {
   streaming?: boolean;
   status?: string;
   className?: string;
+  attachments?: ConversationAttachment[];
   onEditMessage?: (messageId: string, nextText: string) => void;
+}
+
+const ATTACHMENT_CONTAINER_CLASS = 'mt-2 flex flex-wrap items-center gap-2';
+
+const ATTACHMENT_IMAGE_CLASS = 'block size-16 shrink-0 rounded-small object-cover';
+
+const ATTACHMENT_CHIP_CLASS =
+  'inline-flex max-w-full items-center gap-1 rounded-medium border border-muted bg-default px-2 py-1 text-body-small text-default';
+
+const ATTACHMENT_NAME_CLASS = 'max-w-[200px] truncate';
+
+const IMAGE_EXTENSION_PATTERN = /\.(png|jpe?g|gif|webp|bmp|avif|svg)(?:$|[?#])/i;
+
+function attachmentImageSrc(attachment: ConversationAttachment): string | undefined {
+  const candidates = [attachment.thumbnail, attachment.dataUrl, attachment.url];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.length > 0) return candidate;
+  }
+  if (attachment.path && /^(data:|https?:|blob:)/i.test(attachment.path)) return attachment.path;
+  return undefined;
+}
+
+function isImageAttachment(attachment: ConversationAttachment): boolean {
+  const kind = attachment.kind?.toLowerCase();
+  const mime = (attachment.mimeType ?? attachment.mime ?? '').toLowerCase();
+  if (kind === 'image' || mime.startsWith('image/')) return true;
+  if (attachment.dataUrl && /^data:image\//i.test(attachment.dataUrl)) return true;
+  if (mime.length > 0 && !mime.startsWith('image/')) return false;
+  const src = attachmentImageSrc(attachment);
+  if (src && /^data:image\//i.test(src)) return true;
+  const name = attachment.name ?? attachment.filename ?? attachment.path ?? '';
+  return IMAGE_EXTENSION_PATTERN.test(name) || IMAGE_EXTENSION_PATTERN.test(src ?? '');
+}
+
+function attachmentName(attachment: ConversationAttachment): string {
+  const explicit = attachment.name ?? attachment.filename;
+  if (explicit && explicit.trim().length > 0) return explicit;
+  const path = attachment.path ?? attachment.url;
+  if (path && path.trim().length > 0) {
+    const trimmed = path.replace(/[\\/]+$/, '');
+    const parts = trimmed.split(/[\\/]/);
+    return parts[parts.length - 1] || 'attachment';
+  }
+  return isImageAttachment(attachment) ? 'image' : 'attachment';
+}
+
+function UserMessageAttachments({ attachments }: { attachments: ConversationAttachment[] }) {
+  if (attachments.length === 0) return null;
+  return (
+    <div data-testid="user-message-attachments" className={ATTACHMENT_CONTAINER_CLASS}>
+      {attachments.map((attachment, index) => {
+        const src = attachmentImageSrc(attachment);
+        const name = attachmentName(attachment);
+        const key = attachment.id ?? `${name}:${index}`;
+        if (isImageAttachment(attachment) && src) {
+          return (
+            <img
+              key={key}
+              data-testid="user-message-attachment-image"
+              src={src}
+              alt={name}
+              title={name}
+              draggable={false}
+              decoding="async"
+              className={ATTACHMENT_IMAGE_CLASS}
+            />
+          );
+        }
+        return (
+          <span key={key} data-testid="user-message-attachment-chip" title={name} className={ATTACHMENT_CHIP_CLASS}>
+            <span className={ATTACHMENT_NAME_CLASS}>{name}</span>
+          </span>
+        );
+      })}
+    </div>
+  );
 }
 
 const EDIT_TEXTAREA_CLASS =
@@ -124,6 +201,7 @@ export function MessageBubble({
   streaming = false,
   status,
   className,
+  attachments,
   onEditMessage,
 }: MessageBubbleProps) {
   const [copied, copy] = useCopyText(content);
@@ -252,6 +330,7 @@ export function MessageBubble({
               className={`${USER_BUBBLE_BASE_CLASS} ${pending ? USER_BUBBLE_PENDING_CLASS : USER_BUBBLE_DEFAULT_CLASS}`}
             >
               <MarkdownLite text={content} className={MARKDOWN_ROOT_CLASS} />
+              {attachments && attachments.length > 0 ? <UserMessageAttachments attachments={attachments} /> : null}
             </div>
           )}
           <div data-testid="user-message-actions" className={USER_ACTIONS_CLASS}>
