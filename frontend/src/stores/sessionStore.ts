@@ -668,8 +668,10 @@ async function loadSessionMessages(sessionId: string, force = false): Promise<vo
 }
 
 export interface SessionPreferencesUpdate {
+  modelId?: string;
   reasoningEffort?: SessionReasoningEffort | string | null;
   contextWindow?: number | string | null;
+  mode?: string;
 }
 
 export interface SendChatMessageOptions {
@@ -761,10 +763,33 @@ export interface EditChatMessageResult {
   ok: boolean;
   error?: string;
   revertedFiles?: RevertedFile[];
+  revertibleFiles?: string[];
   warnings?: string[];
   restarted?: boolean;
   removedMessageIds?: string[];
   session?: SessionRecord | null;
+}
+
+export interface RevertChatFilesResult {
+  ok: boolean;
+  error?: string;
+  revertedFiles: RevertedFile[];
+  warnings: string[];
+}
+
+function normalizeRevertibleFiles(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const paths: string[] = [];
+  for (const entry of raw) {
+    const path =
+      typeof entry === 'string'
+        ? entry.trim()
+        : isRecord(entry) && typeof entry.path === 'string'
+          ? entry.path.trim()
+          : '';
+    if (path.length > 0 && !paths.includes(path)) paths.push(path);
+  }
+  return paths;
 }
 
 async function editMessage(
@@ -833,9 +858,12 @@ async function editMessage(
     const status = restarted ? 'working' : 'idle';
     updateSessionLocal(sessionId, { status, isRunning: restarted, hasUnread: false });
     setSessionRunning(sessionId, restarted);
+    const revertibleRaw = (response as (EditSessionMessageResponse & { revertible_files?: unknown }) | null)
+      ?.revertible_files;
     return {
       ok: true,
       revertedFiles: Array.isArray(response?.reverted_files) ? response.reverted_files : [],
+      revertibleFiles: normalizeRevertibleFiles(revertibleRaw),
       warnings: Array.isArray(response?.warnings) ? response.warnings : [],
       restarted,
       removedMessageIds: Array.isArray(response?.removed_message_ids) ? response.removed_message_ids : [],
@@ -857,6 +885,27 @@ async function editMessage(
     }
     setSessionRunning(sessionId, previousRunning);
     return { ok: false, error: message };
+  }
+}
+
+async function revertFiles(sessionId: string, files: string[]): Promise<RevertChatFilesResult> {
+  const targets = files.map((entry) => entry.trim()).filter((entry) => entry.length > 0);
+  if (!sessionId || targets.length === 0) {
+    return { ok: false, error: 'Files are required', revertedFiles: [], warnings: [] };
+  }
+  try {
+    const response = await wsInvoke<{ reverted_files?: RevertedFile[]; warnings?: string[] }>(
+      'session_revert_files',
+      { session_id: sessionId, files: targets },
+    );
+    return {
+      ok: true,
+      revertedFiles: Array.isArray(response?.reverted_files) ? response.reverted_files : [],
+      warnings: Array.isArray(response?.warnings) ? response.warnings : [],
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { ok: false, error: message, revertedFiles: [], warnings: [] };
   }
 }
 
@@ -921,8 +970,18 @@ async function setSessionPreferences(sessionId: string, update: SessionPreferenc
   if (!existing) return;
   const previousEffort = existing.reasoningEffort;
   const previousContext = existing.contextWindow;
+  const previousModel = existing.modelId ?? existing.model;
+  const previousMode = existing.currentMode;
   const effortProvided = 'reasoningEffort' in update;
   const contextProvided = 'contextWindow' in update;
+  const modelValue = typeof update.modelId === 'string' && update.modelId.trim().length > 0
+    ? update.modelId.trim()
+    : undefined;
+  const modelProvided = modelValue !== undefined;
+  const modeValue = typeof update.mode === 'string' && update.mode.trim().length > 0
+    ? update.mode.trim()
+    : undefined;
+  const modeProvided = modeValue !== undefined;
   const effortValue = effortProvided ? normalizeReasoningEffort(update.reasoningEffort) : undefined;
   const contextValue = contextProvided
     ? normalizeContextWindowSelection(update.contextWindow) ?? null
@@ -930,18 +989,30 @@ async function setSessionPreferences(sessionId: string, update: SessionPreferenc
   const optimistic: Partial<SessionRecordState> = {};
   if (effortProvided) optimistic.reasoningEffort = effortValue;
   if (contextProvided) optimistic.contextWindow = contextValue;
+  if (modelProvided) {
+    optimistic.modelId = modelValue;
+    optimistic.model = modelValue;
+  }
+  if (modeProvided) optimistic.currentMode = modeValue;
   updateSessionLocal(sessionId, optimistic);
   try {
     const response = await wsInvoke<SetSessionPreferencesResponse>(SESSION_COMMANDS.setSessionPreferences, {
       session_id: sessionId,
       ...(effortProvided ? { reasoningEffort: effortValue ?? null } : {}),
       ...(contextProvided ? { contextWindow: contextValue } : {}),
+      ...(modelProvided ? { model_id: modelValue, model: modelValue } : {}),
+      ...(modeProvided ? { mode: modeValue } : {}),
     });
     if (response?.session) upsertSession(response.session);
   } catch (error) {
     const rollback: Partial<SessionRecordState> = {};
     if (effortProvided) rollback.reasoningEffort = previousEffort;
     if (contextProvided) rollback.contextWindow = previousContext;
+    if (modelProvided) {
+      rollback.modelId = previousModel;
+      rollback.model = previousModel;
+    }
+    if (modeProvided) rollback.currentMode = previousMode;
     updateSessionLocal(sessionId, rollback);
     throw error;
   }
@@ -1198,6 +1269,7 @@ export const sessionActions = {
   sendMessage,
   retryLastMessage,
   editMessage,
+  revertFiles,
   loadModels,
   applyChatEventToSession,
   setSessionPreferences,

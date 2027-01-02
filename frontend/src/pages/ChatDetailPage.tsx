@@ -16,7 +16,8 @@ import { DEFAULT_SMALL_BUTTON_CLASS, GHOST_ICON_BUTTON_CLASS } from '@/shell/cla
 import { PlayIcon } from '@/shell/icons';
 import { RightPanel, RightPanelToggle } from '@/features/rightPanel';
 import { sessionActions, useSessionStore } from '@/stores/sessionStore';
-import { EditMessageDialog } from '@/features/conversation/EditMessageDialog';
+import { RevertCodeFilesDialog } from '@/features/conversation/RevertCodeFilesDialog';
+import { isConnectionError } from '@/features/conversation/connectionError';
 import { swarmActions, swarmStore } from '@/stores/swarmStore';
 import { OPEN_SWARM_AGENT_EVENT } from '@/features/conversation';
 
@@ -120,12 +121,12 @@ export default function ChatDetailPage() {
   const modelsLoaded = useSessionStore((state) => state.modelsLoaded);
   const activeWorkspaceId = useSessionStore((state) => state.activeWorkspaceId);
 
-  const [mode, setMode] = useState<ComposerMode>('interactive');
+  const [mode, setMode] = useState<ComposerMode>((session?.currentMode as ComposerMode | undefined) ?? 'interactive');
   const [sessionMissing, setSessionMissing] = useState(false);
   const [composerHeight, setComposerHeight] = useState(0);
   const [headerActionsWidth, setHeaderActionsWidth] = useState(0);
-  const [pendingEdit, setPendingEdit] = useState<{ messageId: string; text: string } | null>(null);
-  const [editSubmitting, setEditSubmitting] = useState(false);
+  const [revertibleFiles, setRevertibleFiles] = useState<string[]>([]);
+  const [revertBusy, setRevertBusy] = useState(false);
   const [revertWarnings, setRevertWarnings] = useState<string[]>([]);
 
   const transcriptRef = useRef<HTMLDivElement>(null);
@@ -152,6 +153,11 @@ export default function ChatDetailPage() {
       return derivedModelId;
     });
   }, [derivedModelId, models]);
+
+  useEffect(() => {
+    const storedMode = session?.currentMode;
+    if (storedMode) setMode(storedMode as ComposerMode);
+  }, [session?.currentMode]);
 
   const composerModels = useMemo<ComposerModelOption[] | undefined>(() => {
     if (models.length === 0) return undefined;
@@ -232,6 +238,27 @@ export default function ChatDetailPage() {
     [sessionId, selectedModelId, mode, reasoningEffort, contextWindow, scrollToBottom],
   );
 
+  const handleSelectModel = useCallback(
+    (modelId: string) => {
+      setSelectedModelId(modelId);
+      if (!sessionId) return;
+      void sessionActions.setSessionPreferences(sessionId, { modelId }).catch(() => {});
+    },
+    [sessionId],
+  );
+
+  const handleSelectMode = useCallback(
+    (nextMode: ComposerMode) => {
+      const previousMode = mode;
+      setMode(nextMode);
+      if (!sessionId || nextMode === previousMode) return;
+      void sessionActions.setSessionPreferences(sessionId, { mode: nextMode }).catch(() => {
+        setMode(previousMode);
+      });
+    },
+    [sessionId, mode],
+  );
+
   const handleSelectEffort = useCallback(
     (effort: string | null) => {
       if (!sessionId) return;
@@ -258,29 +285,36 @@ export default function ChatDetailPage() {
     void sessionActions.retryLastMessage(sessionId);
   }, [sessionId]);
 
-  const handleRequestEditMessage = useCallback((messageId: string, nextText: string) => {
-    setRevertWarnings([]);
-    setPendingEdit({ messageId, text: nextText });
-  }, []);
+  const handleEditMessage = useCallback(
+    async (messageId: string, nextText: string) => {
+      if (!sessionId) return;
+      setRevertWarnings([]);
+      const result = await sessionActions.editMessage(sessionId, messageId, nextText, {
+        modelId: selectedModelId,
+      });
+      setRevertWarnings(result.warnings ?? []);
+      if (!result.ok) return;
+      const files = result.revertibleFiles ?? [];
+      if (files.length > 0) setRevertibleFiles(files);
+      requestAnimationFrame(() => scrollToBottom('auto'));
+    },
+    [sessionId, selectedModelId, scrollToBottom],
+  );
 
-  const commitEditMessage = useCallback(
-    async (revertCode: boolean) => {
-      if (!sessionId || !pendingEdit || editSubmitting) return;
-      const { messageId, text } = pendingEdit;
-      setEditSubmitting(true);
+  const handleConfirmRevert = useCallback(
+    async (selectedFiles: string[]) => {
+      if (!sessionId || selectedFiles.length === 0) return;
+      setRevertBusy(true);
       try {
-        const result = await sessionActions.editMessage(sessionId, messageId, text, {
-          revertCode,
-          modelId: selectedModelId,
-        });
-        setRevertWarnings(result.warnings ?? []);
-        setPendingEdit(null);
-        if (result.ok) requestAnimationFrame(() => scrollToBottom('auto'));
+        const result = await sessionActions.revertFiles(sessionId, selectedFiles);
+        if (result.warnings.length > 0) setRevertWarnings(result.warnings);
+        if (!result.ok && result.error) setRevertWarnings([result.error]);
+        setRevertibleFiles([]);
       } finally {
-        setEditSubmitting(false);
+        setRevertBusy(false);
       }
     },
-    [sessionId, pendingEdit, editSubmitting, selectedModelId, scrollToBottom],
+    [sessionId],
   );
 
   const handleRetryLoad = useCallback(() => {
@@ -464,7 +498,7 @@ export default function ChatDetailPage() {
                     loading={messagesLoading && messages.length === 0}
                     error={messagesError}
                     onRetry={handleRetryLoad}
-                    onEditMessage={handleRequestEditMessage}
+                    onEditMessage={handleEditMessage}
                   />
                 )}
               </div>
@@ -531,14 +565,16 @@ export default function ChatDetailPage() {
                             Open Settings → Model providers
                           </button>
                         ) : null}
-                        <button
-                          type="button"
-                          data-testid="chat-retry-send"
-                          onClick={handleRetry}
-                          className="rounded-medium border border-muted bg-default px-2.5 py-1 text-body-small text-default hover:bg-control-transparent-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-default"
-                        >
-                          Retry
-                        </button>
+                        {isConnectionError(sendError) ? (
+                          <button
+                            type="button"
+                            data-testid="chat-retry-send"
+                            onClick={handleRetry}
+                            className="rounded-medium border border-muted bg-default px-2.5 py-1 text-body-small text-default hover:bg-control-transparent-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-default"
+                          >
+                            Retry
+                          </button>
+                        ) : null}
                       </span>
                     </div>
                   ) : null}
@@ -547,9 +583,9 @@ export default function ChatDetailPage() {
                     placeholder={STEER_PLACEHOLDER}
                     showFooter={false}
                     mode={mode}
-                    onModeChange={setMode}
+                    onModeChange={handleSelectMode}
                     models={composerModels}
-                    onModelChange={setSelectedModelId}
+                    onModelChange={handleSelectModel}
                     workspaceId={session?.workspaceId ?? activeWorkspaceId ?? undefined}
                     busy={running}
                     onStop={handleStop}
@@ -561,12 +597,12 @@ export default function ChatDetailPage() {
                     sessionId={sessionId}
                     sessionTitle={session?.title}
                     mode={mode}
-                    onModeChange={setMode}
+                    onModeChange={handleSelectMode}
                     selectedModelId={selectedModelId}
                     reasoningEffort={reasoningEffort}
                     contextWindow={contextWindow}
                     running={running}
-                    onSelectModel={setSelectedModelId}
+                    onSelectModel={handleSelectModel}
                     onSelectEffort={handleSelectEffort}
                     onSelectContextWindow={handleSelectContextWindow}
                     onOpenModelSettings={handleOpenModelSettings}
@@ -590,13 +626,14 @@ export default function ChatDetailPage() {
     >
       {conversationPane}
       <RightPanel sessionId={sessionId} />
-      <EditMessageDialog
-        open={pendingEdit !== null}
-        busy={editSubmitting}
+      <RevertCodeFilesDialog
+        open={revertibleFiles.length > 0}
+        files={revertibleFiles}
+        busy={revertBusy}
         onOpenChange={(open) => {
-          if (!open) setPendingEdit(null);
+          if (!open && !revertBusy) setRevertibleFiles([]);
         }}
-        onConfirm={(revertCode) => void commitEditMessage(revertCode)}
+        onConfirm={(selectedFiles) => void handleConfirmRevert(selectedFiles)}
       />
     </div>
   );

@@ -122,7 +122,7 @@ describe('ChatDetailPage scroll and status bar contract', () => {
     expect(pageSource).toMatch(/mode=\{mode\}/);
     expect(pageSource).toMatch(/selectedModelId=\{selectedModelId\}/);
     expect(pageSource).toMatch(/running=\{running\}/);
-    expect(pageSource).toMatch(/onSelectModel=\{setSelectedModelId\}/);
+    expect(pageSource).toMatch(/onSelectModel=\{handleSelectModel\}/);
     expect(pageSource).toMatch(/onOpenModelSettings=\{handleOpenModelSettings\}/);
     expect(pageSource).toMatch(/onStop=\{handleStop\}/);
     expect(pageSource).toMatch(/onRetry=\{handleRetry\}/);
@@ -130,7 +130,7 @@ describe('ChatDetailPage scroll and status bar contract', () => {
 
   it('keeps a selectable model state used by sendMessage', () => {
     expect(pageSource).toMatch(/const \[selectedModelId, setSelectedModelId\] = useState<string \| undefined>\(derivedModelId\)/);
-    expect(pageSource).toMatch(/onModelChange=\{setSelectedModelId\}/);
+    expect(pageSource).toMatch(/onModelChange=\{handleSelectModel\}/);
     expect(pageSource).toMatch(/modelId: selectedModelId/);
   });
 });

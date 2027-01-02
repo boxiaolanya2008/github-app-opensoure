@@ -50,6 +50,16 @@ vi.mock('../backend/src/db', () => {
   };
 });
 
+const wsInvokeMock = vi.hoisted(() =>
+  vi.fn(async (_command: string, _params: Record<string, unknown>) => ({}) as unknown),
+);
+
+vi.mock('../frontend/src/protocol/client', () => ({
+  wsInvoke: wsInvokeMock,
+  onServerEvent: () => () => undefined,
+  onSocketStatus: () => () => undefined,
+}));
+
 const startRunCalls = vi.hoisted(() => [] as Array<{ sessionId: string; text: string; options: Record<string, unknown> }>);
 
 vi.mock('../backend/src/engine/index', () => ({
@@ -300,6 +310,61 @@ describe('session preference frontend and engine plumbing', () => {
     expect(page).toMatch(/\(windowSize: number \| null\)/);
     expect(page).toMatch(/sessionActions\.setSessionPreferences\(sessionId, \{ reasoningEffort: effort \}\)/);
     expect(page).toMatch(/sessionActions\.setSessionPreferences\(sessionId, \{ contextWindow: windowSize \}\)/);
+  });
+
+  it('ChatDetailPage persists model and mode selections and restores them from the session', () => {
+    const page = readFile('frontend/src/pages/ChatDetailPage.tsx');
+    expect(page).toMatch(/session\?\.currentMode as ComposerMode \| undefined\) \?\? 'interactive'/);
+    expect(page).toMatch(/setMode\(storedMode as ComposerMode\)/);
+    expect(page).toMatch(/sessionActions\.setSessionPreferences\(sessionId, \{ modelId \}\)/);
+    expect(page).toMatch(/sessionActions\.setSessionPreferences\(sessionId, \{ mode: nextMode \}\)/);
+    expect(page).toMatch(/onModelChange=\{handleSelectModel\}/);
+    expect(page).toMatch(/onSelectModel=\{handleSelectModel\}/);
+    expect(page).toMatch(/onModeChange=\{handleSelectMode\}/);
+  });
+
+  it('sessionStore.setSessionPreferences sends model_id and mode and rolls back on failure', async () => {
+    const storeSource = readFile('frontend/src/stores/sessionStore.ts');
+    expect(storeSource).toMatch(/modelId\?: string;/);
+    expect(storeSource).toMatch(/mode\?: string;/);
+    expect(storeSource).toMatch(/model_id: modelValue, model: modelValue/);
+    expect(storeSource).toMatch(/mode: modeValue/);
+
+    wsInvokeMock.mockReset();
+    const { sessionStore, sessionActions } = await import('../frontend/src/stores/sessionStore');
+    const previousSessions = sessionStore.getState().sessions;
+    sessionStore.setState({
+      sessions: new Map([
+        [
+          'sess-prefs',
+          {
+            id: 'sess-prefs',
+            cwd: '',
+            createdAt: '2026-12-30T10:00:00.000Z',
+            updatedAt: '2026-12-30T10:00:00.000Z',
+            sessionType: 'general_chat',
+            hasUnread: false,
+            currentMode: 'interactive',
+            modelId: 'model-a',
+          } as never,
+        ],
+      ]),
+    });
+    try {
+      wsInvokeMock.mockResolvedValueOnce({ session_id: 'sess-prefs', session: null });
+      await sessionActions.setSessionPreferences('sess-prefs', { modelId: 'model-b', mode: 'plan' });
+      expect(wsInvokeMock).toHaveBeenCalledWith(
+        SESSION_COMMANDS.setSessionPreferences,
+        expect.objectContaining({ session_id: 'sess-prefs', model_id: 'model-b', model: 'model-b', mode: 'plan' }),
+      );
+      expect(sessionStore.getState().sessions.get('sess-prefs')).toMatchObject({ modelId: 'model-b', currentMode: 'plan' });
+
+      wsInvokeMock.mockRejectedValueOnce(new Error('offline'));
+      await expect(sessionActions.setSessionPreferences('sess-prefs', { modelId: 'model-c', mode: 'autopilot' })).rejects.toThrow('offline');
+      expect(sessionStore.getState().sessions.get('sess-prefs')).toMatchObject({ modelId: 'model-b', currentMode: 'plan' });
+    } finally {
+      sessionStore.setState({ sessions: previousSessions });
+    }
   });
 
   it('ChatDetailPage passes the active workspace to MessageComposer for mentions and Library', () => {

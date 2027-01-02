@@ -135,49 +135,81 @@ describe('R18-19 inline edit state contract', () => {
   });
 });
 
-describe('R18-19 EditMessageDialog confirmation', () => {
-  it('offers Cancel, Edit without reverting and Revert code changes & edit', () => {
-    const dialog = readConversation('EditMessageDialog.tsx');
-    expect(dialog).toContain('title="Edit message"');
-    expect(dialog).toContain('Changes to files made by the conversation after this message can be reverted.');
-    expect(dialog).toContain('Saving removes this message and everything after it.');
-    expect(dialog).toContain('data-testid="edit-message-removes-after"');
-    expect(dialog).toContain('data-testid="edit-message-cancel"');
-    expect(dialog).toContain('data-testid="edit-message-save"');
-    expect(dialog).toContain('data-testid="edit-message-revert"');
-    expect(dialog).toContain('Cancel');
-    expect(dialog).toContain('Edit without reverting');
-    expect(dialog).toContain('Revert code changes &amp; edit');
-    expect(dialog).toContain('onClick={() => onConfirm(false)}');
-    expect(dialog).toContain('onClick={() => onConfirm(true)}');
-    expect(dialog).toContain('onClick={() => onOpenChange(false)}');
-    expect(dialog).toContain('disabled={busy}');
-    expect(dialog).toContain('if (busy && !next) return;');
-  });
-
-  it('opens the dialog from the timeline edit callback after saving the textarea', () => {
-    const timeline = readConversation('ConversationTimeline.tsx');
-    expect(timeline).toContain('onEditMessage?: (messageId: string, nextText: string) => void;');
-    expect(timeline).toContain('onEditMessage={onEditMessage}');
-
+describe('R18-19 inline edit without pre-confirmation dialog', () => {
+  it('does not ask for revert choice before saving; the inline Save edits immediately', () => {
     const page = readRepo('frontend/src/pages/ChatDetailPage.tsx');
-    expect(page).toContain('const [pendingEdit, setPendingEdit] = useState<{ messageId: string; text: string } | null>(null)');
-    expect(page).toContain('onEditMessage={handleRequestEditMessage}');
-    expect(page).toContain('<EditMessageDialog');
-    expect(page).toContain('open={pendingEdit !== null}');
-    expect(page).toContain('busy={editSubmitting}');
-    expect(page).toContain('onConfirm={(revertCode) => void commitEditMessage(revertCode)}');
-  });
-
-  it('passes revertCode to the store edit action and lists revert warnings', () => {
-    const page = readRepo('frontend/src/pages/ChatDetailPage.tsx');
-    expect(page).toContain('sessionActions.editMessage(sessionId, messageId, text, {');
-    expect(page).toContain('revertCode,');
+    expect(page).not.toContain('<EditMessageDialog');
+    expect(page).not.toContain('pendingEdit');
+    expect(page).not.toContain('editSubmitting');
+    expect(page).not.toContain('revertCode');
+    expect(page).toContain('onEditMessage={handleEditMessage}');
+    expect(page).toContain('sessionActions.editMessage(sessionId, messageId, nextText, {');
     expect(page).toContain('modelId: selectedModelId,');
+  });
+
+  it('opens the revert code files dialog only when revertible files are returned', () => {
+    const page = readRepo('frontend/src/pages/ChatDetailPage.tsx');
+    expect(page).toContain("import { RevertCodeFilesDialog } from '@/features/conversation/RevertCodeFilesDialog';");
+    expect(page).toContain('const [revertibleFiles, setRevertibleFiles] = useState<string[]>([]);');
+    expect(page).toContain('const files = result.revertibleFiles ?? [];');
+    expect(page).toContain('if (files.length > 0) setRevertibleFiles(files);');
+    expect(page).toContain('<RevertCodeFilesDialog');
+    expect(page).toContain('open={revertibleFiles.length > 0}');
+    expect(page).toContain('files={revertibleFiles}');
+    expect(page).toContain('sessionActions.revertFiles(sessionId, selectedFiles)');
+  });
+
+  it('lists revert warnings after editing and after reverting files', () => {
+    const page = readRepo('frontend/src/pages/ChatDetailPage.tsx');
     expect(page).toContain('setRevertWarnings(result.warnings ?? []);');
     expect(page).toContain('data-testid="edit-message-revert-warnings"');
     expect(page).toContain('Some files could not be reverted:');
-    expect(page).toContain('if (!sessionId || !pendingEdit || editSubmitting) return;');
+  });
+
+  it('renders the RevertCodeFilesDialog with checkboxes defaulting to unselected', () => {
+    const dialog = readConversation('RevertCodeFilesDialog.tsx');
+    expect(dialog).toContain('data-testid="revert-code-files-dialog"');
+    expect(dialog).toContain('data-testid="revert-code-files-list"');
+    expect(dialog).toContain('data-testid="revert-code-file-checkbox"');
+    expect(dialog).toContain('type="checkbox"');
+    expect(dialog).toContain('checked={selected.includes(path)}');
+    expect(dialog).toContain('disabled={busy || selected.length === 0}');
+    expect(dialog).toContain('data-testid="revert-code-files-confirm"');
+    expect(dialog).toContain('Revert selected files');
+    expect(dialog).toContain('data-testid="revert-code-files-cancel"');
+    expect(dialog).toContain('onClick={() => onConfirm(selected)}');
+    expect(dialog).toContain('DialogShell');
+  });
+
+  it('reverts only selected files through sessionActions.revertFiles', async () => {
+    sessionStore.setState({
+      messagesBySession: new Map(),
+      runningSessions: {},
+      sendErrors: {},
+      lastUserMessage: {},
+      sessions: new Map(),
+    });
+    wsInvokeMock.mockResolvedValueOnce({
+      session_id: 'sess-1',
+      reverted_files: [{ path: 'src/app.ts', action: 'restored' }],
+      warnings: [],
+    });
+    const result = await sessionActions.revertFiles('sess-1', [' src/app.ts ', '']);
+    expect(wsInvokeMock).toHaveBeenCalledWith('session_revert_files', {
+      session_id: 'sess-1',
+      files: ['src/app.ts'],
+    });
+    expect(result).toEqual({
+      ok: true,
+      revertedFiles: [{ path: 'src/app.ts', action: 'restored' }],
+      warnings: [],
+    });
+    await expect(sessionActions.revertFiles('sess-1', [])).resolves.toEqual({
+      ok: false,
+      error: 'Files are required',
+      revertedFiles: [],
+      warnings: [],
+    });
   });
 });
 
@@ -220,6 +252,28 @@ describe('R18-19 store editMessage call', () => {
     const stored = sessionStore.getState().messagesBySession.get('sess-1') ?? [];
     expect(stored).toHaveLength(1);
     expect(stored[0]).toMatchObject({ id: 'm-user', content: 'edited prompt' });
+  });
+
+  it('exposes revertible_files paths from the edit response for the revert dialog', async () => {
+    sessionStore.setState({
+      messagesBySession: new Map([['sess-1', [userMessage(), userMessage({ id: 'm-assistant', role: 'assistant', content: 'old' })]]]),
+    });
+    wsInvokeMock.mockResolvedValueOnce({
+      session_id: 'sess-1',
+      message_id: 'm-user',
+      text: 'edited',
+      session: { id: 'sess-1', status: 'working', isRunning: true },
+      removed_message_ids: ['m-assistant'],
+      reverted_files: [],
+      revertible_files: [{ path: 'src/app.ts', action: 'restored' }, { path: 'src/util.ts' }, { path: 'src/app.ts' }],
+      warnings: [],
+      restarted: true,
+    });
+
+    const result = await sessionActions.editMessage('sess-1', 'm-user', 'edited', { modelId: 'm1' });
+
+    expect(result.ok).toBe(true);
+    expect(result.revertibleFiles).toEqual(['src/app.ts', 'src/util.ts']);
   });
 
   it('sends revertCode:false when the user keeps the code changes', async () => {
