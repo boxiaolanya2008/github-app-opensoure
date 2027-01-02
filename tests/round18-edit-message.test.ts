@@ -232,26 +232,30 @@ describe('ConversationTimeline and ChatDetailPage edit flow', () => {
     expect(timeline).toContain('onEditMessage={onEditMessage}');
   });
 
-  it('asks whether to revert code before saving and lists revert warnings', () => {
-    const dialog = read('frontend/src/features/conversation/EditMessageDialog.tsx');
-    expect(dialog).toContain('title="Edit message"');
-    expect(dialog).toContain('Changes to files made by the conversation after this message can be reverted.');
-    expect(dialog).toContain('Cancel');
-    expect(dialog).toContain('Edit without reverting');
-    expect(dialog).toContain('Revert code changes &amp; edit');
-    expect(dialog).toContain('onConfirm(false)');
-    expect(dialog).toContain('onConfirm(true)');
-    expect(dialog).toContain('disabled={busy}');
+  it('edits inline without a pre-confirm dialog and offers a revert-files dialog afterwards', () => {
+    const dialog = read('frontend/src/features/conversation/RevertCodeFilesDialog.tsx');
+    expect(dialog).toContain('data-testid="revert-code-files-dialog"');
+    expect(dialog).toContain('Revert code changes');
+    expect(dialog).toContain('Select the files to revert.');
+    expect(dialog).toContain('data-testid="revert-code-files-list"');
+    expect(dialog).toContain('data-testid="revert-code-file-checkbox"');
+    expect(dialog).toContain('data-testid="revert-code-files-cancel"');
+    expect(dialog).toContain('data-testid="revert-code-files-confirm"');
+    expect(dialog).toContain('disabled={busy || selected.length === 0}');
     expect(dialog).toContain('if (busy && !next) return;');
 
     const page = read('frontend/src/pages/ChatDetailPage.tsx');
-    expect(page).toContain('sessionActions.editMessage(sessionId, messageId, text, {');
-    expect(page).toContain('revertCode,');
-    expect(page).toContain('onEditMessage={handleRequestEditMessage}');
-    expect(page).toContain('<EditMessageDialog');
-    expect(page).toContain('busy={editSubmitting}');
-    expect(page).toContain('if (!sessionId || !pendingEdit || editSubmitting) return;');
-    expect(page).toContain('onConfirm={(revertCode) => void commitEditMessage(revertCode)}');
+    expect(page).not.toContain('<EditMessageDialog');
+    expect(page).not.toContain('pendingEdit');
+    expect(page).toContain('sessionActions.editMessage(sessionId, messageId, nextText, {');
+    expect(page).not.toContain('revertCode,');
+    expect(page).toContain('const files = result.revertibleFiles ?? [];');
+    expect(page).toContain('if (files.length > 0) setRevertibleFiles(files);');
+    expect(page).toContain('<RevertCodeFilesDialog');
+    expect(page).toContain('open={revertibleFiles.length > 0}');
+    expect(page).toContain('files={revertibleFiles}');
+    expect(page).toContain('onConfirm={(selectedFiles) => void handleConfirmRevert(selectedFiles)}');
+    expect(page).toContain('sessionActions.revertFiles(sessionId, selectedFiles)');
     expect(page).toContain('setRevertWarnings(result.warnings ?? []);');
     expect(page).toContain('data-testid="edit-message-revert-warnings"');
     expect(page).toContain('Some files could not be reverted:');
