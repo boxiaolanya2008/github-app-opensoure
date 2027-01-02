@@ -1,0 +1,93 @@
+/* SW7 layout-wrap: keep conversation prose on natural word boundaries.
+   The prebuilt `.prose` rules set `overflow-wrap: anywhere` + `word-break: break-word`,
+   which lets `w-fit` bubbles collapse to one glyph per line and splits CJK/Latin text
+   at every character. `break-word` still breaks unbreakable URLs/paths but does not
+   shrink the min-content size used by `w-fit`. */
+
+[data-selection-boundary="conversation-transcript"],
+[data-selection-boundary="conversation-transcript"] .prose,
+[data-selection-boundary="conversation-transcript"] [data-markdown-root],
+[data-selection-boundary="conversation-transcript"] [data-markdown-compact],
+[data-selection-boundary="conversation-transcript"] [data-user-message-bubble],
+[data-markdown-root],
+[data-markdown-compact],
+[data-user-message-bubble],
+[data-user-message-bubble] .prose {
+  overflow-wrap: break-word;
+  word-break: normal;
+  line-break: auto;
+  white-space: normal;
+}
+
+[data-selection-boundary="conversation-transcript"] .prose p,
+[data-selection-boundary="conversation-transcript"] .prose li,
+[data-selection-boundary="conversation-transcript"] .prose blockquote,
+[data-selection-boundary="conversation-transcript"] .prose a,
+[data-selection-boundary="conversation-transcript"] .prose :not(pre) > code,
+[data-selection-boundary="conversation-transcript"] .prose th,
+[data-selection-boundary="conversation-transcript"] .prose td,
+[data-markdown-root] p,
+[data-markdown-root] li,
+[data-markdown-root] blockquote,
+[data-markdown-root] a,
+[data-markdown-root] :not(pre) > code,
+[data-markdown-root] th,
+[data-markdown-root] td,
+[data-markdown-compact] p,
+[data-markdown-compact] li,
+[data-markdown-compact] blockquote,
+[data-markdown-compact] a,
+[data-markdown-compact] :not(pre) > code,
+[data-user-message-bubble] p,
+[data-user-message-bubble] li,
+[data-user-message-bubble] a,
+[data-user-message-bubble] :not(pre) > code {
+  overflow-wrap: break-word;
+  word-break: normal;
+  line-break: auto;
+}
+
+[data-markdown-root] h1,
+[data-markdown-root] h2,
+[data-markdown-root] h3,
+[data-markdown-root] h4,
+[data-markdown-root] h5,
+[data-markdown-root] h6,
+[data-markdown-compact] h1,
+[data-markdown-compact] h2,
+[data-markdown-compact] h3,
+[data-markdown-compact] h4,
+[data-markdown-compact] h5,
+[data-markdown-compact] h6 {
+  overflow-wrap: break-word;
+  word-break: normal;
+  line-break: auto;
+}
+
+/* Assistant rows have a definite content width, so long unbreakable tokens can break
+   without affecting `w-fit` sizing; user bubbles stay on `break-word`. */
+[data-role="assistant"] .prose a,
+[data-role="assistant"] .prose :not(pre) > code,
+[data-role="assistant"] .prose .markdown-long-token {
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+.prose pre,
+.prose pre code,
+[data-markdown-root] pre,
+[data-markdown-root] pre code,
+[data-testid="code-block"] pre,
+[data-testid="code-block"] pre code,
+[data-testid="tool-code-view"] pre,
+[data-testid="tool-code-view"] pre code {
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+[data-user-message-bubble] .prose,
+[data-user-message-bubble] .prose > *,
+[data-user-message-bubble] [data-markdown-root] {
+  min-width: 0;
+}
