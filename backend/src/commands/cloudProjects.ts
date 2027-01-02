@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { getRecord, listRecords, upsertRecord } from '../db';
+import { deleteRecord, getRecord, listRecords, upsertRecord } from '../db';
 import { readCloudSession, resolveDbCloudBaseUrl, type CloudFetch, type StoredCloudSession } from '../cloud';
 import {
   CLOUD_COMMANDS,
@@ -19,10 +19,17 @@ import {
   type CloudStartWorkflowRunInput,
   type CloudTakeoffProject,
   type CloudWorkflow,
+  type CloudWorkflowResult,
   type CloudWorkflowRun,
   type CloudWorkflowRunResult,
 } from '../../../shared/src/domain/cloud';
-import type { WorkflowRepositoryRef, WorkflowRunStatus } from '../../../shared/src/domain/workflows';
+import type {
+  TakeoffAutomation,
+  TakeoffProjectSettings,
+  WorkflowRepositoryRef,
+  WorkflowRunStatus,
+  WorkflowTrigger,
+} from '../../../shared/src/domain/workflows';
 import type { CommandRegistry } from '../registry';
 
 export interface CloudDataDeps {
@@ -39,8 +46,10 @@ const COLLECTIONS = {
   workflows: 'cloud_workflows',
   workflowRuns: 'cloud_workflow_runs',
   takeoffProjects: 'cloud_takeoff_projects',
+  takeoffRuns: 'cloud_takeoff_runs',
   dreams: 'cloud_dreams',
   factories: 'cloud_factories',
+  factoryRuns: 'cloud_factory_runs',
 } as const;
 const ENDPOINTS = {
   projects: '/api/projects.php',
@@ -50,6 +59,38 @@ const ENDPOINTS = {
   dreams: '/api/dreams.php',
   factories: '/api/factories.php',
 } as const;
+
+const RUN_STATUSES: readonly WorkflowRunStatus[] = [
+  'queued',
+  'pending',
+  'running',
+  'succeeded',
+  'blocked',
+  'completed_with_blocked_actions',
+  'failed',
+  'cancelled',
+  'unavailable',
+];
+const PROJECT_STATES = ['active', 'stopped', 'starting', 'pending_setup'] as const;
+const PROJECT_AUTONOMIES = ['supervised', 'semi_autonomous', 'autonomous', 'full'] as const;
+const TAKEOFF_STATES = ['active', 'paused', 'proposal', 'archived'] as const;
+const DREAM_STATUSES: readonly CloudDreamRun['status'][] = [
+  'running',
+  'completed',
+  'completed_with_warnings',
+  'failed',
+  'cancelled',
+  'awaiting_result',
+];
+const DREAM_OUTCOMES: readonly CloudDreamRun['outcome'][] = ['proposed_changes', 'no_changes', 'no_pull_request', 'unknown'];
+const TERMINAL_RUN_STATUSES: ReadonlySet<WorkflowRunStatus> = new Set([
+  'succeeded',
+  'failed',
+  'blocked',
+  'completed_with_blocked_actions',
+  'cancelled',
+  'unavailable',
+]);
 
 function commandError(message: string, code: string): Error & { code: string } {
   const error = new Error(message) as Error & { code: string };
@@ -71,6 +112,10 @@ function stringParam(params: Record<string, unknown>, ...keys: string[]): string
     if (value) return value;
   }
   return undefined;
+}
+
+function booleanParam(params: Record<string, unknown>, key: string): boolean | undefined {
+  return typeof params[key] === 'boolean' ? (params[key] as boolean) : undefined;
 }
 
 function requiredParam(params: Record<string, unknown>, ...keys: string[]): string {
@@ -120,9 +165,9 @@ function extractItem(payload: unknown, key: string): Record<string, unknown> | n
     if (!isRecord(candidate)) continue;
     if (isRecord(candidate.item)) return candidate.item;
     if (isRecord(candidate.data) && text(candidate.data.id) !== undefined) return candidate.data;
-    if (candidate.id !== undefined || text(candidate.name)) return candidate;
+    if (text(candidate.id) !== undefined || text(candidate.name)) return candidate;
   }
-  return root;
+  return null;
 }
 
 async function proxyRequest(
@@ -169,53 +214,93 @@ async function proxyRequest(
   }
 }
 
-function normalizeProject(raw: Record<string, unknown>, db: DatabaseSync, nowIso: string): CloudProject {
-  const id = text(raw.id) ?? `cp_${randomUUID().slice(0, 8)}`;
+function normalizeProject(raw: Record<string, unknown>, db: DatabaseSync, nowIso: string): CloudProject | null {
+  const name = text(raw.name);
+  if (!name) return null;
   const repositories = Array.isArray(raw.repositories)
-    ? raw.repositories.filter(isRecord).map((entry) => ({
-        id: text(entry.id) ?? `repo_${randomUUID().slice(0, 8)}`,
-        fullName: text(entry.fullName) ?? text(entry.full_name) ?? `${text(entry.owner) ?? 'local'}/${text(entry.name) ?? 'repo'}`,
-        owner: text(entry.owner) ?? 'local',
-        name: text(entry.name) ?? 'repo',
-        private: entry.private === true,
-        defaultBranch: text(entry.defaultBranch) ?? text(entry.default_branch),
-        pushAccess: entry.pushAccess === true,
-      }))
+    ? raw.repositories.filter(isRecord).flatMap((entry) => {
+        const owner = text(entry.owner);
+        const repoName = text(entry.name);
+        const fullName = text(entry.fullName) ?? text(entry.full_name) ?? (owner && repoName ? `${owner}/${repoName}` : undefined);
+        if (!fullName || !owner || !repoName) return [];
+        return [
+          {
+            id: text(entry.id) ?? fullName,
+            fullName,
+            owner,
+            name: repoName,
+            private: entry.private === true,
+            defaultBranch: text(entry.defaultBranch) ?? text(entry.default_branch),
+            pushAccess: entry.pushAccess === true,
+          },
+        ];
+      })
     : [];
   const state = text(raw.state);
   const autonomy = text(raw.autonomy);
-  const createdBy = isRecord(raw.createdBy) && text(raw.createdBy.login) ? (raw.createdBy as { login: string; name?: string }) : localActor(db);
+  const codeShipping = text(raw.codeShipping);
+  const original = text(raw.createdBy && isRecord(raw.createdBy) ? raw.createdBy.login : undefined);
   return {
-    id,
-    name: text(raw.name) ?? 'Untitled project',
+    id: text(raw.id) ?? `cp_${randomUUID()}`,
+    name,
     description: text(raw.description),
     goal: text(raw.goal),
     icon: text(raw.icon),
     color: text(raw.color),
     repositories,
-    repositoriesComplete: true,
+    repositoriesComplete: raw.repositoriesComplete === true,
     templateId: text(raw.templateId) ?? null,
-    state: state === 'active' || state === 'stopped' || state === 'starting' || state === 'pending_setup' ? state : 'active',
-    autonomy: autonomy === 'supervised' || autonomy === 'semi_autonomous' || autonomy === 'autonomous' || autonomy === 'full' ? autonomy : 'supervised',
-    createdBy,
+    state: PROJECT_STATES.includes(state as (typeof PROJECT_STATES)[number]) ? (state as CloudProject['state']) : 'active',
+    autonomy: PROJECT_AUTONOMIES.includes(autonomy as (typeof PROJECT_AUTONOMIES)[number])
+      ? (autonomy as CloudProject['autonomy'])
+      : 'supervised',
+    codeShipping:
+      codeShipping === 'propose' || codeShipping === 'self_manage' || codeShipping === 'autonomous' ? codeShipping : undefined,
+    createdBy: original ? (raw.createdBy as CloudProject['createdBy']) : localActor(db),
     createdAt: text(raw.createdAt) ?? text(raw.created_at) ?? nowIso,
     updatedAt: text(raw.updatedAt) ?? text(raw.updated_at) ?? nowIso,
     origin: 'projects',
   };
 }
 
-function normalizeWorkflow(raw: Record<string, unknown>, db: DatabaseSync, nowIso: string): CloudWorkflow {
+function normalizeTriggers(value: unknown): WorkflowTrigger[] {
+  if (!Array.isArray(value)) return [{ kind: 'manual' }];
+  const triggers: WorkflowTrigger[] = [];
+  for (const item of value) {
+    if (!isRecord(item)) continue;
+    const kind = item.kind ?? item.type ?? (text(item.event) ? 'repository_events' : undefined);
+    if (kind === 'manual' || kind === 'scheduled' || kind === 'repository_events') {
+      const events = Array.isArray(item.events)
+        ? item.events.filter((entry): entry is string => typeof entry === 'string')
+        : text(item.event)
+          ? [text(item.event) as string]
+          : undefined;
+      triggers.push({
+        kind,
+        label: text(item.label),
+        cron: text(item.cron),
+        events,
+        filters: isRecord(item.filters) ? (item.filters as Record<string, string>) : undefined,
+      });
+    }
+  }
+  return triggers.length > 0 ? triggers : [{ kind: 'manual' }];
+}
+
+function normalizeWorkflow(raw: Record<string, unknown>, db: DatabaseSync, nowIso: string): CloudWorkflow | null {
+  const name = text(raw.name);
+  const repository = repositoryFrom(raw.repository);
+  if (!name || !repository) return null;
   const triggers = Array.isArray(raw.triggers) ? raw.triggers.filter(isRecord) : [];
-  const createdBy = isRecord(raw.createdBy) && text(raw.createdBy.login) ? (raw.createdBy as { login: string; name?: string }) : localActor(db);
   return {
-    id: text(raw.id) ?? `cwf_${randomUUID().slice(0, 8)}`,
-    name: text(raw.name) ?? 'Untitled workflow',
+    id: text(raw.id) ?? `cwf_${randomUUID()}`,
+    name,
     description: text(raw.description),
     prompt: text(raw.prompt) ?? '',
     disabled: raw.disabled === true,
-    repository: repositoryFrom(raw.repository) ?? { owner: 'local', name: 'workspace' },
+    repository,
     model: text(raw.model),
-    reasoningEffort: text(raw.reasoningEffort),
+    reasoningEffort: text(raw.reasoningEffort) ?? text(raw.reasoning_effort),
     tools: Array.isArray(raw.tools) ? raw.tools.filter((tool): tool is string => typeof tool === 'string') : [],
     triggers: triggers.map((trigger) => ({
       event: text(trigger.event),
@@ -223,28 +308,27 @@ function normalizeWorkflow(raw: Record<string, unknown>, db: DatabaseSync, nowIs
       label: text(trigger.label),
       filters: isRecord(trigger.filters) ? (trigger.filters as Record<string, string>) : undefined,
     })),
-    createdBy,
-    createdAt: text(raw.createdAt) ?? nowIso,
-    updatedAt: text(raw.updatedAt) ?? nowIso,
-    currentRevisionId: text(raw.currentRevisionId) ?? 'rev_local',
+    runLimit: typeof raw.runLimit === 'number' ? raw.runLimit : undefined,
+    createdBy: isRecord(raw.createdBy) && text(raw.createdBy.login) ? (raw.createdBy as CloudWorkflow['createdBy']) : localActor(db),
+    createdAt: text(raw.createdAt) ?? text(raw.created_at) ?? nowIso,
+    updatedAt: text(raw.updatedAt) ?? text(raw.updated_at) ?? nowIso,
+    currentRevisionId: text(raw.currentRevisionId) ?? 'rev_remote',
     environment: text(raw.environment),
     branch: text(raw.branch),
   };
 }
 
-const RUN_STATUSES: readonly WorkflowRunStatus[] = ['queued', 'pending', 'running', 'succeeded', 'blocked', 'completed_with_blocked_actions', 'failed', 'cancelled', 'unavailable'];
-
 function normalizeWorkflowRun(raw: Record<string, unknown>, workflowId: string, nowIso: string): CloudWorkflowRun {
   const status = text(raw.status);
   const trigger = text(raw.trigger);
   return {
-    id: text(raw.id) ?? `crun_${randomUUID().slice(0, 8)}`,
-    workflowId: text(raw.workflowId) ?? workflowId,
+    id: text(raw.id) ?? `crun_${randomUUID()}`,
+    workflowId: text(raw.workflowId) ?? text(raw.workflow_id) ?? workflowId,
     status: RUN_STATUSES.includes(status as WorkflowRunStatus) ? (status as WorkflowRunStatus) : 'queued',
     trigger: trigger === 'manual' || trigger === 'scheduled' || trigger === 'catch_up' ? trigger : 'manual',
     startedAt: text(raw.startedAt) ?? text(raw.started_at) ?? nowIso,
     finishedAt: text(raw.finishedAt) ?? text(raw.finished_at) ?? null,
-    sessionId: text(raw.sessionId) ?? null,
+    sessionId: text(raw.sessionId) ?? text(raw.session_id) ?? null,
     runUrl: text(raw.runUrl) ?? text(raw.run_url),
     error: text(raw.error) ?? null,
     summary: text(raw.summary),
@@ -252,17 +336,87 @@ function normalizeWorkflowRun(raw: Record<string, unknown>, workflowId: string, 
   };
 }
 
-function normalizeTakeoffProject(raw: Record<string, unknown>, db: DatabaseSync, nowIso: string): CloudTakeoffProject {
-  const state = text(raw.state);
+function normalizeAutomation(raw: unknown, nowIso: string): TakeoffAutomation | null {
+  if (!isRecord(raw)) return null;
+  const name = text(raw.name);
+  const repository = repositoryFrom(raw.repository);
+  if (!name || !repository) return null;
+  const status = text(raw.status);
+  const enabled = raw.enabled !== false;
   return {
-    id: text(raw.id) ?? `takeoff_${randomUUID().slice(0, 8)}`,
-    name: text(raw.name) ?? 'Untitled Takeoff project',
+    id: text(raw.id) ?? `to_auto_${randomUUID()}`,
+    name,
+    description: text(raw.description),
+    prompt: text(raw.prompt),
+    repository,
+    enabled,
+    schedule: text(raw.schedule),
+    lastRunAt: text(raw.lastRunAt) ?? text(raw.last_run_at) ?? null,
+    status: status === 'active' || status === 'paused' || status === 'proposal' ? status : enabled ? 'active' : 'paused',
+  };
+}
+
+function normalizeTakeoffSettings(raw: unknown, projectId: string, fallbackAutonomy: CloudProject['autonomy']): TakeoffProjectSettings {
+  const record = isRecord(raw) ? raw : {};
+  const autonomy = text(record.autonomy);
+  const codeShipping = text(record.codeShipping);
+  const environments = Array.isArray(record.environments)
+    ? record.environments.filter((entry): entry is string => typeof entry === 'string')
+    : [];
+  const connectors = Array.isArray(record.connectors)
+    ? record.connectors.filter(isRecord).flatMap((entry) => {
+        const status = text(entry.status);
+        if (!text(entry.id) || !text(entry.name)) return [];
+        return [
+          {
+            id: text(entry.id) as string,
+            name: text(entry.name) as string,
+            status:
+              status === 'connected' || status === 'disconnected' || status === 'reconnect_required'
+                ? (status as 'connected' | 'disconnected' | 'reconnect_required')
+                : 'disconnected',
+          },
+        ];
+      })
+    : [];
+  return {
+    projectId: text(record.projectId) ?? projectId,
+    autonomy: PROJECT_AUTONOMIES.includes(autonomy as (typeof PROJECT_AUTONOMIES)[number])
+      ? (autonomy as CloudProject['autonomy'])
+      : fallbackAutonomy,
+    codeShipping:
+      codeShipping === 'propose' || codeShipping === 'self_manage' || codeShipping === 'autonomous' ? codeShipping : 'propose',
+    repositoryAutonomy: isRecord(record.repositoryAutonomy)
+      ? (record.repositoryAutonomy as TakeoffProjectSettings['repositoryAutonomy'])
+      : {},
+    environments,
+    connectors,
+  };
+}
+
+function normalizeTakeoffProject(raw: Record<string, unknown>, db: DatabaseSync, nowIso: string): CloudTakeoffProject | null {
+  const name = text(raw.name);
+  if (!name) return null;
+  const id = text(raw.id) ?? `takeoff_${randomUUID()}`;
+  const state = text(raw.state);
+  const settingsRaw = isRecord(raw.settings) ? raw.settings : {};
+  const settingsAutonomy = text(settingsRaw.autonomy);
+  const baseAutonomy = PROJECT_AUTONOMIES.includes(settingsAutonomy as (typeof PROJECT_AUTONOMIES)[number])
+    ? (settingsAutonomy as CloudProject['autonomy'])
+    : 'supervised';
+  const automations = Array.isArray(raw.automations)
+    ? raw.automations.map((item) => normalizeAutomation(item, nowIso)).filter((item): item is TakeoffAutomation => item !== null)
+    : [];
+  return {
+    id,
+    name,
     description: text(raw.description),
     repository: repositoryFrom(raw.repository),
     branch: text(raw.branch),
-    state: state === 'active' || state === 'paused' || state === 'proposal' || state === 'archived' ? state : 'active',
-    automations: Array.isArray(raw.automations) ? (raw.automations as CloudTakeoffProject['automations']) : [],
-    createdBy: isRecord(raw.createdBy) && text(raw.createdBy.login) ? (raw.createdBy as { login: string; name?: string }) : localActor(db),
+    state: TAKEOFF_STATES.includes(state as (typeof TAKEOFF_STATES)[number]) ? (state as CloudTakeoffProject['state']) : 'active',
+    automations,
+    settings: normalizeTakeoffSettings(settingsRaw, id, baseAutonomy),
+    createdBy: isRecord(raw.createdBy) && text(raw.createdBy.login) ? (raw.createdBy as CloudTakeoffProject['createdBy']) : localActor(db),
     createdAt: text(raw.createdAt) ?? text(raw.created_at) ?? nowIso,
     updatedAt: text(raw.updatedAt) ?? text(raw.updated_at) ?? nowIso,
   };
@@ -273,188 +427,67 @@ function normalizeDreamRun(raw: Record<string, unknown>, nowIso: string): CloudD
   const kind = text(raw.kind);
   const status = text(raw.status);
   const outcome = text(raw.outcome);
-  const statuses: CloudDreamRun['status'][] = ['running', 'completed', 'completed_with_warnings', 'failed', 'cancelled', 'awaiting_result'];
-  const outcomes: CloudDreamRun['outcome'][] = ['proposed_changes', 'no_changes', 'no_pull_request', 'unknown'];
   return {
-    id: text(raw.id) ?? `dr_${randomUUID().slice(0, 8)}`,
-    accountId: text(raw.accountId) ?? 'local',
+    id: text(raw.id) ?? `dr_${randomUUID()}`,
+    accountId: text(raw.accountId) ?? text(raw.account_id) ?? 'local',
     scope: scope === 'repository' ? 'repository' : 'personal',
     kind: kind === 'repository_customization' || kind === 'code_review_customization' ? kind : 'memory_curation',
     label: text(raw.label) ?? 'Dream run',
-    status: statuses.includes(status as CloudDreamRun['status']) ? (status as CloudDreamRun['status']) : 'running',
+    status: DREAM_STATUSES.includes(status as CloudDreamRun['status']) ? (status as CloudDreamRun['status']) : 'running',
     startedAt: text(raw.startedAt) ?? text(raw.started_at) ?? nowIso,
     finishedAt: text(raw.finishedAt) ?? text(raw.finished_at) ?? null,
     repository: repositoryFrom(raw.repository),
     summary: text(raw.summary) ?? null,
-    outcome: outcomes.includes(outcome as CloudDreamRun['outcome']) ? (outcome as CloudDreamRun['outcome']) : 'unknown',
-    pullRequestUrl: text(raw.pullRequestUrl) ?? null,
+    outcome: DREAM_OUTCOMES.includes(outcome as CloudDreamRun['outcome']) ? (outcome as CloudDreamRun['outcome']) : 'unknown',
+    pullRequestUrl: text(raw.pullRequestUrl) ?? text(raw.pull_request_url) ?? null,
     changes: Array.isArray(raw.changes) ? (raw.changes as CloudDreamRun['changes']) : [],
   };
 }
 
-function normalizeFactory(raw: Record<string, unknown>, nowIso: string): CloudFactory {
+function normalizeFactory(raw: Record<string, unknown>, nowIso: string): CloudFactory | null {
+  const name = text(raw.name);
+  const repository = repositoryFrom(raw.repository);
+  if (!name || !repository) return null;
+  const id = text(raw.id) ?? `sf_${randomUUID()}`;
   return {
-    id: text(raw.id) ?? `sf_${randomUUID().slice(0, 8)}`,
-    name: text(raw.name) ?? 'Untitled factory',
-    repository: repositoryFrom(raw.repository) ?? { owner: 'local', name: 'workspace' },
+    id,
+    name,
+    repository,
     description: text(raw.description),
     enabled: raw.enabled !== false,
     createdAt: text(raw.createdAt) ?? text(raw.created_at) ?? nowIso,
     updatedAt: text(raw.updatedAt) ?? text(raw.updated_at) ?? nowIso,
-    currentRevisionId: text(raw.currentRevisionId) ?? 'rev_local',
+    currentRevisionId: text(raw.currentRevisionId) ?? 'rev_remote',
   };
 }
 
-function seedProjects(db: DatabaseSync, nowIso: string): CloudProject[] {
-  const actor = localActor(db);
-  return [
-    normalizeProject(
-      {
-        id: 'local_cp_assistant',
-        name: 'Personal assistant',
-        description: 'Local project draft stored on this computer while the cloud is unreachable.',
-        goal: 'Track notes, follow-ups and small automation tasks.',
-        state: 'active',
-        autonomy: 'supervised',
-      },
-      db,
-      nowIso,
-    ),
-    normalizeProject(
-      {
-        id: 'local_cp_maintenance',
-        name: 'Repository maintenance',
-        description: 'Scheduled dependency and documentation upkeep.',
-        state: 'stopped',
-        autonomy: 'semi_autonomous',
-        createdBy: actor,
-      },
-      db,
-      nowIso,
-    ),
-  ];
-}
-
-function seedWorkflows(db: DatabaseSync, nowIso: string): CloudWorkflow[] {
-  return [
-    normalizeWorkflow(
-      {
-        id: 'local_cwf_nightly_triage',
-        name: 'Nightly triage',
-        description: 'Summarize new issues and label what needs attention.',
-        prompt: 'Review issues opened in the last 24 hours and summarize the ones that need a maintainer.',
-        triggers: [{ event: 'issues.opened', label: 'Issue opened' }],
-      },
-      db,
-      nowIso,
-    ),
-    normalizeWorkflow(
-      {
-        id: 'local_cwf_pr_review',
-        name: 'Pull request review',
-        description: 'Post a first-pass review on newly opened pull requests.',
-        prompt: 'Review the pull request diff and list risky changes before a maintainer reads it.',
-        triggers: [{ event: 'pull_request.opened', label: 'Pull request opened' }],
-      },
-      db,
-      nowIso,
-    ),
-  ];
-}
-
-function seedTakeoffProjects(db: DatabaseSync, nowIso: string): CloudTakeoffProject[] {
-  return [
-    normalizeTakeoffProject(
-      {
-        id: 'local_takeoff_starter',
-        name: 'Starter workspace',
-        description: 'Local Takeoff project kept on this computer.',
-        state: 'active',
-      },
-      db,
-      nowIso,
-    ),
-  ];
-}
-
-function seedDreams(nowIso: string): CloudDreamRun[] {
-  return [
-    normalizeDreamRun(
-      {
-        id: 'local_dr_memory',
-        scope: 'personal',
-        kind: 'memory_curation',
-        label: 'Memory curation',
-        status: 'completed',
-        outcome: 'no_changes',
-        summary: 'No memory updates were needed.',
-      },
-      nowIso,
-    ),
-  ];
-}
-
-function seedFactories(nowIso: string): CloudFactory[] {
-  return [
-    normalizeFactory(
-      {
-        id: 'local_sf_workspace',
-        name: 'Local factory',
-        description: 'Local software factory draft stored on this computer.',
-        repository: { owner: 'local', name: 'workspace' },
-      },
-      nowIso,
-    ),
-  ];
-}
-
-type SeedFactory<T> = (db: DatabaseSync, nowIso: string) => T[];
-
-function ensureLocal<T extends { id: string }>(db: DatabaseSync, collection: string, seed: SeedFactory<T>, nowIso: string): T[] {
-  const existing = listRecords<T>(db, collection);
-  if (existing.length > 0) return existing;
-  const seeded = seed(db, nowIso);
-  for (const item of seeded) upsertRecord(db, collection, item.id, item);
-  return seeded;
-}
-
-function filterAndSlice<T extends { name?: string; description?: string; label?: string }>(items: T[], params: Record<string, unknown>): T[] {
+function filterAndSlice<T>(items: T[], params: Record<string, unknown>, fields: Array<keyof T>): T[] {
   const query = stringParam(params, 'query', 'q', 'search')?.toLowerCase();
   const filtered = query
-    ? items.filter((item) => [item.name, item.description, item.label].some((field) => typeof field === 'string' && field.toLowerCase().includes(query)))
+    ? items.filter((item) => fields.some((field) => typeof item[field] === 'string' && (item[field] as string).toLowerCase().includes(query)))
     : items;
   const rawLimit = typeof params.limit === 'number' ? params.limit : Number(params.limit);
   const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : undefined;
   return limit ? filtered.slice(0, limit) : filtered;
 }
 
-function localList<T extends { id: string; name?: string; description?: string; label?: string }>(
+function saveLocal<T extends { id: string; updatedAt?: string }>(
   db: DatabaseSync,
   collection: string,
-  seed: SeedFactory<T>,
-  params: Record<string, unknown>,
-  nowIso: string,
-): CloudListResult<T> {
-  const items = filterAndSlice(ensureLocal(db, collection, seed, nowIso), params);
-  return { items, source: 'local', total: items.length };
+  item: T,
+  updatedAt: string,
+): T {
+  const saved = item.updatedAt ? item : { ...item, updatedAt };
+  upsertRecord(db, collection, saved.id, saved);
+  return saved;
 }
 
-function localGet<T extends { id: string }>(
-  db: DatabaseSync,
-  collection: string,
-  seed: SeedFactory<T>,
-  id: string,
-  nowIso: string,
-): CloudItemResult<T> {
-  ensureLocal(db, collection, seed, nowIso);
-  const item = getRecord<T>(db, collection, id);
-  if (!item) throw commandError(`Not found: ${id}`, 'not_found');
-  return { item, source: 'local' };
+function sortByStarted<T extends { startedAt?: string }>(items: T[]): T[] {
+  return [...items].sort((a, b) => Date.parse(b.startedAt ?? '') - Date.parse(a.startedAt ?? ''));
 }
 
-function saveLocal<T extends { id: string }>(db: DatabaseSync, collection: string, item: T): T {
-  upsertRecord(db, collection, item.id, item);
-  return item;
+function isActiveRun(run: { status: WorkflowRunStatus }): boolean {
+  return !TERMINAL_RUN_STATUSES.has(run.status);
 }
 
 export function registerCommands(registry: CommandRegistry, deps: CloudDataDeps): void {
@@ -473,8 +506,8 @@ export function registerCommands(registry: CommandRegistry, deps: CloudDataDeps)
     collection: string,
     endpoint: string,
     payloadKey: string,
-    normalize: (raw: Record<string, unknown>) => T,
-    seed: SeedFactory<T>,
+    normalize: (raw: Record<string, unknown>) => T | null,
+    fields: Array<keyof T>,
   ): Promise<CloudListResult<T>> => {
     const session = currentSession();
     if (session) {
@@ -483,13 +516,16 @@ export function registerCommands(registry: CommandRegistry, deps: CloudDataDeps)
         const items = filterAndSlice(
           extractItems(payload, payloadKey)
             .filter(isRecord)
-            .map(normalize) as Array<T & { name?: string; description?: string }>,
+            .map(normalize)
+            .filter((item): item is T => item !== null),
           params,
+          fields,
         );
         return { items, source: 'cloud', total: items.length };
       }
     }
-    return localList<T>(db, collection, seed, params, nowIso());
+    const items = filterAndSlice(listRecords<T>(db, collection), params, fields);
+    return { items, source: 'local', total: items.length };
   };
 
   const cloudGet = async <T extends { id: string }>(
@@ -497,18 +533,44 @@ export function registerCommands(registry: CommandRegistry, deps: CloudDataDeps)
     collection: string,
     endpoint: string,
     payloadKey: string,
-    normalize: (raw: Record<string, unknown>) => T,
-    seed: SeedFactory<T>,
+    normalize: (raw: Record<string, unknown>) => T | null,
   ): Promise<CloudItemResult<T>> => {
     const session = currentSession();
     if (session) {
       const payload = await proxyRequest(deps, session, 'GET', endpoint, { query: { id } });
       if (payload !== undefined) {
         const raw = extractItem(payload, payloadKey);
-        if (raw) return { item: normalize(raw), source: 'cloud' };
+        const item = raw ? normalize(raw) : null;
+        if (item) return { item, source: 'cloud' };
       }
     }
-    return localGet<T>(db, collection, seed, id, nowIso());
+    const item = getRecord<T>(db, collection, id);
+    if (!item) throw commandError(`Not found: ${id}`, 'not_found');
+    return { item, source: 'local' };
+  };
+
+  const loadProject = (id: string): CloudProject => {
+    const project = getRecord<CloudProject>(db, COLLECTIONS.projects, id);
+    if (!project) throw commandError(`Not found: ${id}`, 'not_found');
+    return project;
+  };
+
+  const loadWorkflow = (id: string): CloudWorkflow => {
+    const workflow = getRecord<CloudWorkflow>(db, COLLECTIONS.workflows, id);
+    if (!workflow) throw commandError(`Not found: ${id}`, 'not_found');
+    return workflow;
+  };
+
+  const loadTakeoff = (id: string): CloudTakeoffProject => {
+    const project = getRecord<CloudTakeoffProject>(db, COLLECTIONS.takeoffProjects, id);
+    if (!project) throw commandError(`Not found: ${id}`, 'not_found');
+    return project;
+  };
+
+  const loadFactory = (id: string): CloudFactory => {
+    const factory = getRecord<CloudFactory>(db, COLLECTIONS.factories, id);
+    if (!factory) throw commandError(`Not found: ${id}`, 'not_found');
+    return factory;
   };
 
   const createProject = async (params: Record<string, unknown>): Promise<CloudProjectResult> => {
@@ -524,7 +586,8 @@ export function registerCommands(registry: CommandRegistry, deps: CloudDataDeps)
     if (session) {
       const payload = await proxyRequest(deps, session, 'POST', ENDPOINTS.projects, { body: input });
       const raw = payload !== undefined ? extractItem(payload, 'project') : null;
-      if (raw) return { item: normalizeProject(raw, db, nowIso()), source: 'cloud' };
+      const normalized = raw ? normalizeProject(raw, db, nowIso()) : null;
+      if (normalized) return { item: normalized, source: 'cloud' };
     }
     const timestamp = nowIso();
     const project: CloudProject = {
@@ -535,24 +598,174 @@ export function registerCommands(registry: CommandRegistry, deps: CloudDataDeps)
       repositories: repository
         ? [
             {
-              id: `repo_${randomUUID().slice(0, 8)}`,
+              id: `${repository.owner}/${repository.name}`,
               fullName: `${repository.owner}/${repository.name}`,
               owner: repository.owner,
               name: repository.name,
             },
           ]
         : [],
-      repositoriesComplete: true,
+      repositoriesComplete: Boolean(repository),
       templateId: null,
-      state: 'active',
+      state: repository ? 'active' : 'pending_setup',
       autonomy: 'supervised',
+      codeShipping: 'propose',
       createdBy: localActor(db),
       createdAt: timestamp,
       updatedAt: timestamp,
       origin: 'projects',
     };
-    saveLocal(db, COLLECTIONS.projects, project);
+    saveLocal(db, COLLECTIONS.projects, project, timestamp);
     return { item: project, source: 'local' };
+  };
+
+  const updateProject = async (params: Record<string, unknown>): Promise<CloudProjectResult> => {
+    const id = requiredParam(params, 'id', 'project_id', 'projectId');
+    const session = currentSession();
+    if (session) {
+      const payload = await proxyRequest(deps, session, 'POST', ENDPOINTS.projects, {
+        body: {
+          id,
+          action: 'update',
+          name: stringParam(params, 'name'),
+          description: stringParam(params, 'description'),
+          goal: stringParam(params, 'goal'),
+          state: stringParam(params, 'state'),
+          autonomy: stringParam(params, 'autonomy'),
+        },
+      });
+      const raw = payload !== undefined ? extractItem(payload, 'project') : null;
+      const normalized = raw ? normalizeProject(raw, db, nowIso()) : null;
+      if (normalized) return { item: normalized, source: 'cloud' };
+    }
+    const existing = loadProject(id);
+    const state = stringParam(params, 'state');
+    const autonomy = stringParam(params, 'autonomy');
+    const next: CloudProject = {
+      ...existing,
+      name: stringParam(params, 'name') ?? existing.name,
+      description: typeof params.description === 'string' ? text(params.description) : existing.description,
+      goal: typeof params.goal === 'string' ? text(params.goal) : existing.goal,
+      state: PROJECT_STATES.includes(state as (typeof PROJECT_STATES)[number]) ? (state as CloudProject['state']) : existing.state,
+      autonomy: PROJECT_AUTONOMIES.includes(autonomy as (typeof PROJECT_AUTONOMIES)[number])
+        ? (autonomy as CloudProject['autonomy'])
+        : existing.autonomy,
+      updatedAt: nowIso(),
+    };
+    saveLocal(db, COLLECTIONS.projects, next, next.updatedAt);
+    return { item: next, source: 'local' };
+  };
+
+  const deleteProject = async (params: Record<string, unknown>) => {
+    const id = requiredParam(params, 'id', 'project_id', 'projectId');
+    const session = currentSession();
+    if (session) {
+      await proxyRequest(deps, session, 'POST', ENDPOINTS.projects, { body: { id, action: 'delete' } });
+    }
+    if (!deleteRecord(db, COLLECTIONS.projects, id)) {
+      if (!session) throw commandError(`Not found: ${id}`, 'not_found');
+    }
+    return { ok: true };
+  };
+
+  const createWorkflow = async (params: Record<string, unknown>): Promise<CloudWorkflowResult> => {
+    const name = requiredParam(params, 'name');
+    const repository = repositoryFrom(params.repository ?? params.repo);
+    if (!repository) throw commandError('Choose a repository (owner/name) for this cloud automation.', 'invalid_request');
+    const prompt = stringParam(params, 'prompt') ?? '';
+    if (!prompt) throw commandError('Describe what this cloud automation should do.', 'invalid_request');
+    const session = currentSession();
+    if (session) {
+      const payload = await proxyRequest(deps, session, 'POST', ENDPOINTS.workflows, {
+        body: {
+          name,
+          description: stringParam(params, 'description'),
+          prompt,
+          repository,
+          triggers: params.triggers,
+          disabled: params.disabled === true,
+          branch: stringParam(params, 'branch'),
+          model: stringParam(params, 'model'),
+        },
+      });
+      const raw = payload !== undefined ? extractItem(payload, 'workflow') : null;
+      const normalized = raw ? normalizeWorkflow(raw, db, nowIso()) : null;
+      if (normalized) return { item: normalized, source: 'cloud' };
+    }
+    const timestamp = nowIso();
+    const workflow: CloudWorkflow = {
+      id: `cwf_${randomUUID()}`,
+      name,
+      description: stringParam(params, 'description'),
+      prompt,
+      disabled: params.disabled === true,
+      repository,
+      model: stringParam(params, 'model'),
+      reasoningEffort: stringParam(params, 'reasoningEffort', 'reasoning_effort'),
+      tools: Array.isArray(params.tools) ? params.tools.filter((tool): tool is string => typeof tool === 'string') : [],
+      triggers: normalizeTriggers(params.triggers),
+      branch: stringParam(params, 'branch'),
+      createdBy: localActor(db),
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      currentRevisionId: `rev_${randomUUID()}`,
+    };
+    saveLocal(db, COLLECTIONS.workflows, workflow, timestamp);
+    return { item: workflow, source: 'local' };
+  };
+
+  const updateWorkflow = async (params: Record<string, unknown>): Promise<CloudWorkflowResult> => {
+    const id = requiredParam(params, 'id', 'workflow_id', 'workflowId');
+    const session = currentSession();
+    if (session) {
+      const payload = await proxyRequest(deps, session, 'POST', ENDPOINTS.workflows, {
+        body: {
+          id,
+          action: 'update',
+          name: stringParam(params, 'name'),
+          description: stringParam(params, 'description'),
+          prompt: stringParam(params, 'prompt'),
+          disabled: booleanParam(params, 'disabled'),
+          branch: stringParam(params, 'branch'),
+          model: stringParam(params, 'model'),
+        },
+      });
+      const raw = payload !== undefined ? extractItem(payload, 'workflow') : null;
+      const normalized = raw ? normalizeWorkflow(raw, db, nowIso()) : null;
+      if (normalized) return { item: normalized, source: 'cloud' };
+    }
+    const existing = loadWorkflow(id);
+    const repository = params.repository !== undefined ? repositoryFrom(params.repository) : existing.repository;
+    const next: CloudWorkflow = {
+      ...existing,
+      name: stringParam(params, 'name') ?? existing.name,
+      description: typeof params.description === 'string' ? text(params.description) : existing.description,
+      prompt: typeof params.prompt === 'string' ? params.prompt : existing.prompt,
+      disabled: booleanParam(params, 'disabled') ?? existing.disabled,
+      repository: repository ?? existing.repository,
+      branch: typeof params.branch === 'string' ? text(params.branch) : existing.branch,
+      model: typeof params.model === 'string' ? text(params.model) : existing.model,
+      triggers: params.triggers !== undefined ? normalizeTriggers(params.triggers) : existing.triggers,
+      updatedAt: nowIso(),
+      currentRevisionId: `rev_${randomUUID()}`,
+    };
+    saveLocal(db, COLLECTIONS.workflows, next, next.updatedAt);
+    return { item: next, source: 'local' };
+  };
+
+  const deleteWorkflow = async (params: Record<string, unknown>) => {
+    const id = requiredParam(params, 'id', 'workflow_id', 'workflowId');
+    const session = currentSession();
+    if (session) {
+      await proxyRequest(deps, session, 'POST', ENDPOINTS.workflows, { body: { id, action: 'delete' } });
+    }
+    if (!deleteRecord(db, COLLECTIONS.workflows, id)) {
+      if (!session) throw commandError(`Not found: ${id}`, 'not_found');
+    }
+    for (const run of listRecords<CloudWorkflowRun>(db, COLLECTIONS.workflowRuns)) {
+      if (run.workflowId === id) deleteRecord(db, COLLECTIONS.workflowRuns, run.id);
+    }
+    return { ok: true };
   };
 
   const startWorkflowRun = async (params: Record<string, unknown>): Promise<CloudWorkflowRunResult> => {
@@ -570,6 +783,8 @@ export function registerCommands(registry: CommandRegistry, deps: CloudDataDeps)
       const raw = payload !== undefined ? extractItem(payload, 'run') : null;
       if (raw) return { item: normalizeWorkflowRun(raw, workflowId, nowIso()), source: 'cloud' };
     }
+    const workflow = loadWorkflow(workflowId);
+    if (workflow.disabled) throw commandError('Enable this cloud automation before starting a run.', 'invalid_request');
     const timestamp = nowIso();
     const run: CloudWorkflowRun = {
       id: `crun_${randomUUID()}`,
@@ -580,11 +795,60 @@ export function registerCommands(registry: CommandRegistry, deps: CloudDataDeps)
       finishedAt: null,
       sessionId: null,
       error: null,
-      summary: input.prompt ?? 'Queued locally while the cloud is unreachable.',
+      summary: input.prompt?.trim() ? input.prompt.trim().slice(0, 500) : undefined,
       updatedAt: timestamp,
     };
-    saveLocal(db, COLLECTIONS.workflowRuns, run);
+    saveLocal(db, COLLECTIONS.workflowRuns, run, timestamp);
     return { item: run, source: 'local' };
+  };
+
+  const listWorkflowRuns = async (params: Record<string, unknown>): Promise<CloudListResult<CloudWorkflowRun>> => {
+    const workflowId = stringParam(params, 'workflow_id', 'workflowId');
+    const session = currentSession();
+    if (session) {
+      const payload = await proxyRequest(deps, session, 'GET', ENDPOINTS.workflowRuns, { query: { workflow_id: workflowId } });
+      if (payload !== undefined) {
+        const items = sortByStarted(
+          extractItems(payload, 'runs')
+            .filter(isRecord)
+            .map((raw) => normalizeWorkflowRun(raw, workflowId ?? text(raw.workflow_id) ?? '', nowIso())),
+        );
+        return { items, source: 'cloud', total: items.length };
+      }
+    }
+    const runs = sortByStarted(
+      listRecords<CloudWorkflowRun>(db, COLLECTIONS.workflowRuns).filter((run) => !workflowId || run.workflowId === workflowId),
+    );
+    return { items: runs, source: 'local', total: runs.length };
+  };
+
+  const cancelWorkflowRun = async (params: Record<string, unknown>): Promise<CloudWorkflowRunResult> => {
+    const id = requiredParam(params, 'id', 'run_id', 'runId');
+    const session = currentSession();
+    if (session) {
+      const payload = await proxyRequest(deps, session, 'POST', ENDPOINTS.workflowRuns, { body: { id, action: 'cancel' } });
+      const raw = payload !== undefined ? extractItem(payload, 'run') : null;
+      if (raw) return { item: normalizeWorkflowRun(raw, text(raw.workflow_id) ?? '', nowIso()), source: 'cloud' };
+    }
+    const run = getRecord<CloudWorkflowRun>(db, COLLECTIONS.workflowRuns, id);
+    if (!run) throw commandError(`Not found: ${id}`, 'not_found');
+    if (!isActiveRun(run)) return { item: run, source: 'local' };
+    const timestamp = nowIso();
+    const next: CloudWorkflowRun = { ...run, status: 'cancelled', finishedAt: timestamp, updatedAt: timestamp };
+    saveLocal(db, COLLECTIONS.workflowRuns, next, timestamp);
+    return { item: next, source: 'local' };
+  };
+
+  const deleteWorkflowRun = async (params: Record<string, unknown>) => {
+    const id = requiredParam(params, 'id', 'run_id', 'runId');
+    const session = currentSession();
+    if (session) {
+      await proxyRequest(deps, session, 'POST', ENDPOINTS.workflowRuns, { body: { id, action: 'delete' } });
+    }
+    if (!deleteRecord(db, COLLECTIONS.workflowRuns, id)) {
+      if (!session) throw commandError(`Not found: ${id}`, 'not_found');
+    }
+    return { ok: true };
   };
 
   const startDream = async (params: Record<string, unknown>): Promise<CloudDreamRunResult> => {
@@ -597,6 +861,9 @@ export function registerCommands(registry: CommandRegistry, deps: CloudDataDeps)
       repository: repositoryFrom(params.repository),
       prompt: stringParam(params, 'prompt'),
     };
+    if (input.scope === 'repository' && !input.repository) {
+      throw commandError('Choose a repository (owner/name) for a repository dreaming run.', 'invalid_request');
+    }
     const session = currentSession();
     if (session) {
       const payload = await proxyRequest(deps, session, 'POST', ENDPOINTS.dreams, {
@@ -606,12 +873,16 @@ export function registerCommands(registry: CommandRegistry, deps: CloudDataDeps)
       if (raw) return { item: normalizeDreamRun(raw, nowIso()), source: 'cloud' };
     }
     const timestamp = nowIso();
+    const kind = input.kind ?? 'memory_curation';
+    const label =
+      input.label ??
+      (input.repository ? `${input.repository.owner}/${input.repository.name} ${kind.replace(/_/g, ' ')}` : kind.replace(/_/g, ' '));
     const dream: CloudDreamRun = {
       id: `dr_${randomUUID()}`,
       accountId: localActor(db).login,
       scope: input.scope ?? 'personal',
-      kind: input.kind ?? 'memory_curation',
-      label: input.label ?? 'Dream run',
+      kind,
+      label,
       status: 'running',
       startedAt: timestamp,
       finishedAt: null,
@@ -621,13 +892,31 @@ export function registerCommands(registry: CommandRegistry, deps: CloudDataDeps)
       pullRequestUrl: null,
       changes: [],
     };
-    saveLocal(db, COLLECTIONS.dreams, dream);
+    saveLocal(db, COLLECTIONS.dreams, dream, timestamp);
     return { item: dream, source: 'local' };
+  };
+
+  const cancelDream = async (params: Record<string, unknown>): Promise<CloudDreamRunResult> => {
+    const id = requiredParam(params, 'id', 'run_id', 'runId');
+    const session = currentSession();
+    if (session) {
+      const payload = await proxyRequest(deps, session, 'POST', ENDPOINTS.dreams, { body: { id, action: 'cancel' } });
+      const raw = payload !== undefined ? extractItem(payload, 'dream') : null;
+      if (raw) return { item: normalizeDreamRun(raw, nowIso()), source: 'cloud' };
+    }
+    const dream = getRecord<CloudDreamRun>(db, COLLECTIONS.dreams, id);
+    if (!dream) throw commandError(`Not found: ${id}`, 'not_found');
+    if (dream.status !== 'running' && dream.status !== 'awaiting_result') return { item: dream, source: 'local' };
+    const timestamp = nowIso();
+    const next: CloudDreamRun = { ...dream, status: 'cancelled', finishedAt: timestamp };
+    saveLocal(db, COLLECTIONS.dreams, next, timestamp);
+    return { item: next, source: 'local' };
   };
 
   const createFactory = async (params: Record<string, unknown>): Promise<CloudFactoryResult> => {
     const name = requiredParam(params, 'name');
-    const repository = repositoryFrom(params.repository ?? params.repo) ?? { owner: 'local', name: 'workspace' };
+    const repository = repositoryFrom(params.repository ?? params.repo);
+    if (!repository) throw commandError('Choose a repository (owner/name) for this factory.', 'invalid_request');
     const input: CloudCreateFactoryInput = { name, repository, description: stringParam(params, 'description') };
     const session = currentSession();
     if (session) {
@@ -635,21 +924,260 @@ export function registerCommands(registry: CommandRegistry, deps: CloudDataDeps)
         body: { name: input.name, repository: input.repository, description: input.description },
       });
       const raw = payload !== undefined ? extractItem(payload, 'factory') : null;
-      if (raw) return { item: normalizeFactory(raw, nowIso()), source: 'cloud' };
+      const normalized = raw ? normalizeFactory(raw, nowIso()) : null;
+      if (normalized) return { item: normalized, source: 'cloud' };
     }
     const timestamp = nowIso();
+    const id = `sf_${randomUUID()}`;
     const factory: CloudFactory = {
-      id: `sf_${randomUUID()}`,
+      id,
       name,
       repository,
       description: input.description,
       enabled: true,
       createdAt: timestamp,
       updatedAt: timestamp,
-      currentRevisionId: 'rev_local',
+      currentRevisionId: `rev_${id}`,
     };
-    saveLocal(db, COLLECTIONS.factories, factory);
+    saveLocal(db, COLLECTIONS.factories, factory, timestamp);
     return { item: factory, source: 'local' };
+  };
+
+  const updateFactory = async (params: Record<string, unknown>): Promise<CloudFactoryResult> => {
+    const id = requiredParam(params, 'id', 'factory_id', 'factoryId');
+    const enabled = booleanParam(params, 'enabled');
+    const session = currentSession();
+    if (session) {
+      const payload = await proxyRequest(deps, session, 'POST', ENDPOINTS.factories, {
+        body: { id, action: 'update', name: stringParam(params, 'name'), description: stringParam(params, 'description'), enabled },
+      });
+      const raw = payload !== undefined ? extractItem(payload, 'factory') : null;
+      const normalized = raw ? normalizeFactory(raw, nowIso()) : null;
+      if (normalized) return { item: normalized, source: 'cloud' };
+    }
+    const existing = loadFactory(id);
+    const next: CloudFactory = {
+      ...existing,
+      name: stringParam(params, 'name') ?? existing.name,
+      description: typeof params.description === 'string' ? text(params.description) : existing.description,
+      enabled: enabled ?? existing.enabled,
+      updatedAt: nowIso(),
+    };
+    saveLocal(db, COLLECTIONS.factories, next, next.updatedAt);
+    return { item: next, source: 'local' };
+  };
+
+  const deleteFactory = async (params: Record<string, unknown>) => {
+    const id = requiredParam(params, 'id', 'factory_id', 'factoryId');
+    const session = currentSession();
+    if (session) {
+      await proxyRequest(deps, session, 'POST', ENDPOINTS.factories, { body: { id, action: 'delete' } });
+    }
+    if (!deleteRecord(db, COLLECTIONS.factories, id)) {
+      if (!session) throw commandError(`Not found: ${id}`, 'not_found');
+    }
+    for (const run of listRecords<CloudWorkflowRun>(db, COLLECTIONS.factoryRuns)) {
+      if (run.workflowId === id) deleteRecord(db, COLLECTIONS.factoryRuns, run.id);
+    }
+    return { ok: true };
+  };
+
+  const listFactoryRuns = async (params: Record<string, unknown>): Promise<CloudListResult<CloudWorkflowRun>> => {
+    const factoryId = stringParam(params, 'factory_id', 'factoryId');
+    const runs = sortByStarted(
+      listRecords<CloudWorkflowRun>(db, COLLECTIONS.factoryRuns).filter((run) => !factoryId || run.workflowId === factoryId),
+    );
+    return { items: runs, source: 'local', total: runs.length };
+  };
+
+  const runFactory = async (params: Record<string, unknown>): Promise<CloudWorkflowRunResult> => {
+    const factoryId = requiredParam(params, 'factory_id', 'factoryId', 'workflow_id', 'id');
+    const factory = loadFactory(factoryId);
+    if (!factory.enabled) throw commandError('Enable this factory before starting a run.', 'invalid_request');
+    const session = currentSession();
+    if (session) {
+      const payload = await proxyRequest(deps, session, 'POST', ENDPOINTS.workflowRuns, {
+        body: { workflow_id: factory.id, factory_id: factory.id, prompt: stringParam(params, 'prompt') },
+      });
+      const raw = payload !== undefined ? extractItem(payload, 'run') : null;
+      if (raw) return { item: normalizeWorkflowRun(raw, factory.id, nowIso()), source: 'cloud' };
+    }
+    const timestamp = nowIso();
+    const run: CloudWorkflowRun = {
+      id: `frun_${randomUUID()}`,
+      workflowId: factory.id,
+      status: 'queued',
+      trigger: 'manual',
+      startedAt: timestamp,
+      finishedAt: null,
+      sessionId: null,
+      error: null,
+      updatedAt: timestamp,
+    };
+    saveLocal(db, COLLECTIONS.factoryRuns, run, timestamp);
+    return { item: run, source: 'local' };
+  };
+
+  const stopFactory = async (params: Record<string, unknown>): Promise<{ stopped: CloudWorkflowRun[]; source: 'local' }> => {
+    const factoryId = requiredParam(params, 'factory_id', 'factoryId', 'workflow_id', 'id');
+    const runId = stringParam(params, 'run_id', 'runId');
+    loadFactory(factoryId);
+    const timestamp = nowIso();
+    const stopped: CloudWorkflowRun[] = [];
+    for (const run of listRecords<CloudWorkflowRun>(db, COLLECTIONS.factoryRuns)) {
+      if (run.workflowId !== factoryId) continue;
+      if (runId && run.id !== runId) continue;
+      if (!isActiveRun(run)) continue;
+      const next: CloudWorkflowRun = { ...run, status: 'cancelled', finishedAt: timestamp, updatedAt: timestamp };
+      saveLocal(db, COLLECTIONS.factoryRuns, next, timestamp);
+      stopped.push(next);
+    }
+    if (runId && stopped.length === 0) {
+      const existing = getRecord<CloudWorkflowRun>(db, COLLECTIONS.factoryRuns, runId);
+      if (!existing || existing.workflowId !== factoryId) throw commandError(`Not found: ${runId}`, 'not_found');
+    }
+    return { stopped, source: 'local' };
+  };
+
+  const createTakeoffProject = async (params: Record<string, unknown>): Promise<CloudItemResult<CloudTakeoffProject>> => {
+    const name = requiredParam(params, 'name');
+    const repository = repositoryFrom(params.repository ?? params.repo);
+    const session = currentSession();
+    if (session) {
+      const payload = await proxyRequest(deps, session, 'POST', ENDPOINTS.takeoffProjects, {
+        body: { name, description: stringParam(params, 'description'), repository, branch: stringParam(params, 'branch') },
+      });
+      const raw = payload !== undefined ? extractItem(payload, 'project') : null;
+      const normalized = raw ? normalizeTakeoffProject(raw, db, nowIso()) : null;
+      if (normalized) return { item: normalized, source: 'cloud' };
+    }
+    const timestamp = nowIso();
+    const id = `takeoff_${randomUUID()}`;
+    const project: CloudTakeoffProject = {
+      id,
+      name,
+      description: stringParam(params, 'description'),
+      repository,
+      branch: stringParam(params, 'branch'),
+      state: 'active',
+      automations: [],
+      settings: {
+        projectId: id,
+        autonomy: 'supervised',
+        codeShipping: 'propose',
+        repositoryAutonomy: {},
+        environments: [],
+        connectors: [],
+      },
+      createdBy: localActor(db),
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    saveLocal(db, COLLECTIONS.takeoffProjects, project, timestamp);
+    return { item: project, source: 'local' };
+  };
+
+  const updateTakeoffProject = async (params: Record<string, unknown>): Promise<CloudItemResult<CloudTakeoffProject>> => {
+    const id = requiredParam(params, 'id', 'project_id', 'projectId');
+    const session = currentSession();
+    if (session) {
+      const payload = await proxyRequest(deps, session, 'POST', ENDPOINTS.takeoffProjects, {
+        body: {
+          id,
+          action: 'update',
+          name: stringParam(params, 'name'),
+          description: stringParam(params, 'description'),
+          state: stringParam(params, 'state'),
+          settings: params.settings,
+        },
+      });
+      const raw = payload !== undefined ? extractItem(payload, 'project') : null;
+      const normalized = raw ? normalizeTakeoffProject(raw, db, nowIso()) : null;
+      if (normalized) return { item: normalized, source: 'cloud' };
+    }
+    const existing = loadTakeoff(id);
+    const state = stringParam(params, 'state');
+    const settingsPatch = isRecord(params.settings) ? params.settings : {};
+    const baseSettings: TakeoffProjectSettings =
+      existing.settings ?? normalizeTakeoffSettings(undefined, existing.id, 'supervised');
+    const mergedSettings = normalizeTakeoffSettings(
+      { ...baseSettings, ...settingsPatch },
+      existing.id,
+      baseSettings.autonomy,
+    );
+    const next: CloudTakeoffProject = {
+      ...existing,
+      name: stringParam(params, 'name') ?? existing.name,
+      description: typeof params.description === 'string' ? text(params.description) : existing.description,
+      state: TAKEOFF_STATES.includes(state as (typeof TAKEOFF_STATES)[number]) ? (state as CloudTakeoffProject['state']) : existing.state,
+      settings: mergedSettings,
+      updatedAt: nowIso(),
+    };
+    saveLocal(db, COLLECTIONS.takeoffProjects, next, next.updatedAt);
+    return { item: next, source: 'local' };
+  };
+
+  const updateTakeoffAutomation = async (params: Record<string, unknown>): Promise<CloudItemResult<CloudTakeoffProject>> => {
+    const projectId = requiredParam(params, 'project_id', 'projectId');
+    const automationId = requiredParam(params, 'automation_id', 'automationId', 'id');
+    const enabled = booleanParam(params, 'enabled');
+    const project = loadTakeoff(projectId);
+    const automations = project.automations ?? [];
+    if (!automations.some((automation) => automation.id === automationId)) {
+      throw commandError(`Not found: ${automationId}`, 'not_found');
+    }
+    const nextAutomations = automations.map((automation) =>
+      automation.id === automationId
+        ? {
+            ...automation,
+            enabled: enabled ?? automation.enabled,
+            status: enabled === undefined ? automation.status : enabled ? ('active' as const) : ('paused' as const),
+          }
+        : automation,
+    );
+    const timestamp = nowIso();
+    const next: CloudTakeoffProject = { ...project, automations: nextAutomations, updatedAt: timestamp };
+    saveLocal(db, COLLECTIONS.takeoffProjects, next, timestamp);
+    return { item: next, source: 'local' };
+  };
+
+  const runTakeoffAutomation = async (params: Record<string, unknown>): Promise<CloudWorkflowRunResult> => {
+    const projectId = requiredParam(params, 'project_id', 'projectId');
+    const automationId = requiredParam(params, 'automation_id', 'automationId', 'workflow_id', 'id');
+    const project = loadTakeoff(projectId);
+    const automation = (project.automations ?? []).find((item) => item.id === automationId);
+    if (!automation) throw commandError(`Not found: ${automationId}`, 'not_found');
+    if (!automation.enabled) throw commandError('Enable this automation before starting a run.', 'invalid_request');
+    const timestamp = nowIso();
+    const run: CloudWorkflowRun = {
+      id: `torun_${randomUUID()}`,
+      workflowId: `${project.id}:${automation.id}`,
+      status: 'queued',
+      trigger: 'manual',
+      startedAt: timestamp,
+      finishedAt: null,
+      sessionId: null,
+      error: null,
+      updatedAt: timestamp,
+    };
+    saveLocal(db, COLLECTIONS.takeoffRuns, run, timestamp);
+    const next: CloudTakeoffProject = {
+      ...project,
+      automations: (project.automations ?? []).map((item) =>
+        item.id === automationId ? { ...item, lastRunAt: timestamp, status: 'active' as const } : item,
+      ),
+      updatedAt: timestamp,
+    };
+    saveLocal(db, COLLECTIONS.takeoffProjects, next, timestamp);
+    return { item: run, source: 'local' };
+  };
+
+  const listTakeoffRuns = async (params: Record<string, unknown>): Promise<CloudListResult<CloudWorkflowRun>> => {
+    const projectId = stringParam(params, 'project_id', 'projectId');
+    const runs = sortByStarted(
+      listRecords<CloudWorkflowRun>(db, COLLECTIONS.takeoffRuns).filter((run) => !projectId || run.workflowId.startsWith(`${projectId}:`)),
+    );
+    return { items: runs, source: 'local', total: runs.length };
   };
 
   registerIfAbsent(CLOUD_COMMANDS.listProjects, (params) =>
@@ -659,7 +1187,7 @@ export function registerCommands(registry: CommandRegistry, deps: CloudDataDeps)
       ENDPOINTS.projects,
       'projects',
       (raw) => normalizeProject(raw, db, nowIso()),
-      seedProjects,
+      ['name', 'description', 'goal'],
     ),
   );
   registerIfAbsent(CLOUD_COMMANDS.createProject, createProject);
@@ -670,7 +1198,6 @@ export function registerCommands(registry: CommandRegistry, deps: CloudDataDeps)
       ENDPOINTS.projects,
       'project',
       (raw) => normalizeProject(raw, db, nowIso()),
-      seedProjects,
     ),
   );
   registerIfAbsent(CLOUD_COMMANDS.listWorkflows, async (params) => {
@@ -680,10 +1207,10 @@ export function registerCommands(registry: CommandRegistry, deps: CloudDataDeps)
       ENDPOINTS.workflows,
       'workflows',
       (raw) => normalizeWorkflow(raw, db, nowIso()),
-      seedWorkflows,
+      ['name', 'description', 'prompt'],
     );
     if (result.source === 'cloud') return result;
-    const runs = listRecords<CloudWorkflowRun>(db, COLLECTIONS.workflowRuns).sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+    const runs = sortByStarted(listRecords<CloudWorkflowRun>(db, COLLECTIONS.workflowRuns));
     return { ...result, runs };
   });
   registerIfAbsent(CLOUD_COMMANDS.getWorkflow, (params) =>
@@ -693,7 +1220,6 @@ export function registerCommands(registry: CommandRegistry, deps: CloudDataDeps)
       ENDPOINTS.workflows,
       'workflow',
       (raw) => normalizeWorkflow(raw, db, nowIso()),
-      seedWorkflows,
     ),
   );
   registerIfAbsent(CLOUD_COMMANDS.startWorkflowRun, startWorkflowRun);
@@ -704,7 +1230,7 @@ export function registerCommands(registry: CommandRegistry, deps: CloudDataDeps)
       ENDPOINTS.takeoffProjects,
       'projects',
       (raw) => normalizeTakeoffProject(raw, db, nowIso()),
-      seedTakeoffProjects,
+      ['name', 'description'],
     ),
   );
   registerIfAbsent(CLOUD_COMMANDS.getTakeoffProject, (params) =>
@@ -714,7 +1240,6 @@ export function registerCommands(registry: CommandRegistry, deps: CloudDataDeps)
       ENDPOINTS.takeoffProjects,
       'project',
       (raw) => normalizeTakeoffProject(raw, db, nowIso()),
-      seedTakeoffProjects,
     ),
   );
   registerIfAbsent(CLOUD_COMMANDS.listDreams, (params) =>
@@ -724,7 +1249,7 @@ export function registerCommands(registry: CommandRegistry, deps: CloudDataDeps)
       ENDPOINTS.dreams,
       'dreams',
       (raw) => normalizeDreamRun(raw, nowIso()),
-      (_db, iso) => seedDreams(iso),
+      ['label', 'summary'],
     ),
   );
   registerIfAbsent(CLOUD_COMMANDS.startDream, startDream);
@@ -735,7 +1260,7 @@ export function registerCommands(registry: CommandRegistry, deps: CloudDataDeps)
       ENDPOINTS.factories,
       'factories',
       (raw) => normalizeFactory(raw, nowIso()),
-      (_db, iso) => seedFactories(iso),
+      ['name', 'description'],
     ),
   );
   registerIfAbsent(CLOUD_COMMANDS.createFactory, createFactory);
@@ -746,7 +1271,26 @@ export function registerCommands(registry: CommandRegistry, deps: CloudDataDeps)
       ENDPOINTS.factories,
       'factory',
       (raw) => normalizeFactory(raw, nowIso()),
-      (_db, iso) => seedFactories(iso),
     ),
   );
+
+  registerIfAbsent('cloud_update_project', updateProject);
+  registerIfAbsent('cloud_delete_project', deleteProject);
+  registerIfAbsent('cloud_create_workflow', createWorkflow);
+  registerIfAbsent('cloud_update_workflow', updateWorkflow);
+  registerIfAbsent('cloud_delete_workflow', deleteWorkflow);
+  registerIfAbsent('cloud_list_workflow_runs', listWorkflowRuns);
+  registerIfAbsent('cloud_cancel_workflow_run', cancelWorkflowRun);
+  registerIfAbsent('cloud_delete_workflow_run', deleteWorkflowRun);
+  registerIfAbsent('cloud_cancel_dream', cancelDream);
+  registerIfAbsent('cloud_update_factory', updateFactory);
+  registerIfAbsent('cloud_delete_factory', deleteFactory);
+  registerIfAbsent('cloud_list_factory_runs', listFactoryRuns);
+  registerIfAbsent('cloud_run_factory', runFactory);
+  registerIfAbsent('cloud_stop_factory', stopFactory);
+  registerIfAbsent('cloud_create_takeoff_project', createTakeoffProject);
+  registerIfAbsent('cloud_update_takeoff_project', updateTakeoffProject);
+  registerIfAbsent('cloud_update_takeoff_automation', updateTakeoffAutomation);
+  registerIfAbsent('cloud_run_takeoff_automation', runTakeoffAutomation);
+  registerIfAbsent('cloud_list_takeoff_runs', listTakeoffRuns);
 }

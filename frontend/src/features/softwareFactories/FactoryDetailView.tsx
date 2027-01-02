@@ -1,14 +1,18 @@
-import type { SoftwareFactory } from '@shared/domain/workflows';
+import { workflowRunStatusLabel, type CloudWorkflowRun, type SoftwareFactory } from '@shared/domain/workflows';
 import type { FactoryRunInfo } from './FactoryCard';
 
 interface FactoryDetailViewProps {
   factory: SoftwareFactory;
+  runs: CloudWorkflowRun[];
   runningRun?: FactoryRunInfo;
   busy: boolean;
   error: string | null;
   onBack: () => void;
   onRun: () => void;
   onStop: () => void;
+  onToggleEnabled: () => void;
+  onDelete: () => void;
+  onRefreshRuns: () => void;
 }
 
 function formatTimestamp(value: string | undefined): string {
@@ -18,7 +22,26 @@ function formatTimestamp(value: string | undefined): string {
   return new Date(time).toISOString().replace('T', ' ').slice(0, 16);
 }
 
-export function FactoryDetailView({ factory, runningRun, busy, error, onBack, onRun, onStop }: FactoryDetailViewProps) {
+function runTone(status: CloudWorkflowRun['status']): string {
+  if (status === 'succeeded') return 'text-success';
+  if (status === 'failed') return 'text-danger';
+  if (status === 'running' || status === 'queued' || status === 'pending') return 'text-attention';
+  return 'text-muted';
+}
+
+export function FactoryDetailView({
+  factory,
+  runs,
+  runningRun,
+  busy,
+  error,
+  onBack,
+  onRun,
+  onStop,
+  onToggleEnabled,
+  onDelete,
+  onRefreshRuns,
+}: FactoryDetailViewProps) {
   const repoFullName = `${factory.repository.owner}/${factory.repository.name}`;
   const statusLabel = runningRun ? 'Running' : factory.enabled ? 'Enabled' : 'Paused';
 
@@ -41,7 +64,7 @@ export function FactoryDetailView({ factory, runningRun, busy, error, onBack, on
               <p className="max-w-2xl min-w-0 text-body-ui text-default">{factory.description}</p>
             ) : null}
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
             {runningRun ? (
               <button
                 type="button"
@@ -56,13 +79,35 @@ export function FactoryDetailView({ factory, runningRun, busy, error, onBack, on
                 type="button"
                 className="rounded-medium border border-transparent bg-emphasis px-3 py-1.5 text-body-ui font-medium text-on-emphasis disabled:opacity-50"
                 onClick={onRun}
-                disabled={busy}
+                disabled={busy || !factory.enabled}
               >
                 Run
               </button>
             )}
+            <button
+              type="button"
+              className="rounded-medium border border-default px-3 py-1.5 text-body-ui text-default hover:bg-muted disabled:opacity-50"
+              onClick={onToggleEnabled}
+              disabled={busy}
+            >
+              {factory.enabled ? 'Pause factory' : 'Enable factory'}
+            </button>
+            <button
+              type="button"
+              className="rounded-medium border border-default px-3 py-1.5 text-body-ui text-danger hover:bg-muted disabled:opacity-50"
+              onClick={onDelete}
+              disabled={busy}
+            >
+              Delete
+            </button>
           </div>
         </header>
+
+        {!factory.enabled ? (
+          <p className="rounded-medium border border-muted px-3 py-2 text-body-small text-muted">
+            This factory is paused. Enable it to start runs.
+          </p>
+        ) : null}
 
         {error ? (
           <p role="alert" className="rounded-medium border border-danger-muted bg-danger-muted px-3 py-2 text-body-small text-danger">
@@ -89,17 +134,34 @@ export function FactoryDetailView({ factory, runningRun, busy, error, onBack, on
         </section>
 
         <section className="flex min-w-0 flex-col gap-3 rounded-medium border border-muted p-4">
-          <h2 className="text-title-medium font-semibold text-default">Recent runs</h2>
-          {runningRun ? (
-            <div className="flex min-w-0 items-center justify-between gap-2 rounded-medium border border-muted px-3 py-2">
-              <div className="flex min-w-0 flex-col">
-                <span className="min-w-0 truncate text-body-ui text-default">Run {runningRun.runId}</span>
-                <span className="text-body-small text-muted">Started {formatTimestamp(runningRun.startedAt)}</span>
-              </div>
-              <span className="shrink-0 rounded-full border border-accent-muted px-2 py-0.5 text-body-small text-accent">Running</span>
-            </div>
-          ) : (
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-title-medium font-semibold text-default">Recent runs</h2>
+            <button
+              type="button"
+              className="rounded-medium border border-default px-2 py-1 text-body-small text-default hover:bg-muted disabled:opacity-50"
+              onClick={onRefreshRuns}
+              disabled={busy}
+            >
+              Refresh runs
+            </button>
+          </div>
+          {runs.length === 0 ? (
             <p className="text-body-ui text-muted">No runs yet. Start a run to produce improvements for this factory.</p>
+          ) : (
+            <ul role="list" className="flex min-w-0 flex-col gap-1.5">
+              {runs.map((run) => (
+                <li
+                  key={run.id}
+                  className="flex min-w-0 items-center justify-between gap-2 rounded-medium border border-muted px-3 py-2"
+                >
+                  <div className="flex min-w-0 flex-col">
+                    <span className="min-w-0 truncate text-body-ui text-default">Run {run.id}</span>
+                    <span className="text-body-small text-muted">Started {formatTimestamp(run.startedAt)}</span>
+                  </div>
+                  <span className={`shrink-0 text-body-small ${runTone(run.status)}`}>{workflowRunStatusLabel(run.status)}</span>
+                </li>
+              ))}
+            </ul>
           )}
         </section>
       </div>

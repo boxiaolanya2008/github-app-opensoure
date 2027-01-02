@@ -14,6 +14,12 @@ import { Button, Spinner } from '@/components/ui';
 import { PlayIcon, RefreshCwIcon, WorkflowIcon } from '@/assets/icons';
 import { cx, formatDate, timeAgo } from '@/lib/utils';
 import { clearCloudError, loadWorkflows, startWorkflowRun, useCloudStore } from '@/stores/cloudStore';
+import {
+  cancelCloudWorkflowRun,
+  deleteCloudWorkflow,
+  deleteCloudWorkflowRun,
+  updateCloudWorkflow,
+} from './cloudActions';
 
 const CLOUD_BILLING_HELP_URL = 'https://docs.github.com/en/billing/concepts/product-billing/github-actions';
 const CLOUD_BILLING_ERROR_PATTERN = /recent account payments have failed|your spending limit needs to be increased/i;
@@ -412,7 +418,19 @@ function RunsTimeline({
   );
 }
 
-function RunDetail({ workflow, run }: { workflow: CloudWorkflow; run: CloudWorkflowRunRecord }) {
+function RunDetail({
+  workflow,
+  run,
+  busy,
+  onCancelRun,
+  onDeleteRun,
+}: {
+  workflow: CloudWorkflow;
+  run: CloudWorkflowRunRecord;
+  busy: boolean;
+  onCancelRun: () => void;
+  onDeleteRun: () => void;
+}) {
   const steps = useMemo(() => buildTimelineSteps(run), [run]);
   const logs = useMemo(() => collectRunLogs(run, steps), [run, steps]);
   const isActive = !CLOUD_TERMINAL_STATUSES.has(run.status);
@@ -439,6 +457,16 @@ function RunDetail({ workflow, run }: { workflow: CloudWorkflow; run: CloudWorkf
           <span className="text-body-small text-muted">{describeWorkflowRunTrigger(run.trigger)}</span>
           <span className="text-body-small text-muted">{formatDate(run.startedAt)}</span>
           {duration ? <span className="text-body-small text-muted">{duration}</span> : null}
+          <div className="ml-auto flex items-center gap-2">
+            {isActive ? (
+              <Button variant="default" size="small" onClick={onCancelRun} disabled={busy}>
+                Cancel run
+              </Button>
+            ) : null}
+            <Button variant="default" size="small" onClick={onDeleteRun} disabled={busy}>
+              Delete run
+            </Button>
+          </div>
         </div>
 
         <p className="text-body-small text-muted" data-selectable="true">
@@ -601,6 +629,22 @@ function CloudWorkflowContent({ workflowId, runId }: { workflowId: string; runId
   const [loadAttempted, setLoadAttempted] = useState(false);
   const [starting, setStarting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [runBusy, setRunBusy] = useState(false);
+
+  const withRunAction = useCallback(
+    async (action: () => Promise<void>) => {
+      setRunBusy(true);
+      setActionError(null);
+      try {
+        await action();
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setRunBusy(false);
+      }
+    },
+    [],
+  );
 
   const reload = useCallback(async () => {
     setActionError(null);
@@ -732,6 +776,33 @@ function CloudWorkflowContent({ workflowId, runId }: { workflowId: string; runId
               Run automation
             </Button>
           ) : null}
+          <Button
+            variant="default"
+            size="small"
+            disabled={runBusy}
+            onClick={() =>
+              void withRunAction(async () => {
+                await updateCloudWorkflow(workflow.id, { disabled: !workflow.disabled });
+                await reload();
+              })
+            }
+          >
+            {workflow.disabled ? 'Enable' : 'Disable'}
+          </Button>
+          <Button
+            variant="default"
+            size="small"
+            disabled={runBusy}
+            onClick={() => {
+              if (typeof window !== 'undefined' && !window.confirm(`Delete automation "${workflow.name}"? This can't be undone.`)) return;
+              void withRunAction(async () => {
+                await deleteCloudWorkflow(workflow.id);
+                navigate('/workflows?source=cloud');
+              });
+            }}
+          >
+            Delete
+          </Button>
         </div>
       </header>
 
@@ -766,7 +837,23 @@ function CloudWorkflowContent({ workflowId, runId }: { workflowId: string; runId
         ) : selectedRun ? (
           <div className="flex min-h-0 flex-1 overflow-hidden">
             <RunsTimeline workflowId={workflow.id} runs={workflowRuns} selectedRunId={selectedRun.id} />
-            <RunDetail workflow={workflow} run={selectedRun} />
+            <RunDetail
+              workflow={workflow}
+              run={selectedRun}
+              busy={runBusy}
+              onCancelRun={() =>
+                void withRunAction(async () => {
+                  await cancelCloudWorkflowRun(selectedRun.id);
+                  await reload();
+                })
+              }
+              onDeleteRun={() =>
+                void withRunAction(async () => {
+                  await deleteCloudWorkflowRun(selectedRun.id);
+                  await reload();
+                })
+              }
+            />
           </div>
         ) : (
           <EmptyRunsState

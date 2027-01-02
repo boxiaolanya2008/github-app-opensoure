@@ -10,12 +10,14 @@ import {
   type WorkflowGroup,
   type WorkflowRun,
 } from '@shared/domain/workflows';
-import { CloudConnectionGate, CloudEmptyState, CloudError, CloudLoading } from '@/features/cloud';
-import { useCloudStore, loadWorkflows as loadCloudWorkflows, startWorkflowRun } from '@/stores/cloudStore';
+import { CloudEmptyState, CloudError, CloudLoading } from '@/features/cloud';
+import { useCloudStore, loadWorkflows as loadCloudWorkflows, refreshStatus, startWorkflowRun } from '@/stores/cloudStore';
 import { cx, timeAgo } from '@/lib/utils';
 import { WorkflowDialog } from '@/features/workflows/WorkflowDialog';
 import { WorkflowRunView } from '@/features/workflows/WorkflowRunView';
+import { createCloudWorkflow, deleteCloudWorkflow, updateCloudWorkflow } from '@/features/workflows/cloudActions';
 import {
+  changeGroupMembership,
   createGroup,
   loadWorkflows,
   refreshWorkflowDomain,
@@ -85,9 +87,13 @@ function LocalWorkflowRow({
             {workflow.disabled ? 'Disabled' : 'Enabled'}
           </span>
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span data-testid="automation-card-title" className="min-w-0 truncate font-medium text-default">
+            <Link
+              to={`/workflows/${encodeURIComponent(workflow.id)}`}
+              data-testid="automation-card-title"
+              className="min-w-0 truncate font-medium text-default hover:underline"
+            >
               {workflow.name}
-            </span>
+            </Link>
             <span className="min-w-0 truncate text-body-small text-muted">
               {describeWorkflowTriggerSummary(workflow.triggers)}
               {workflow.repository ? ` · ${repositoryFullName(workflow.repository)}` : ''}
@@ -129,10 +135,14 @@ function CloudWorkflowRow({
   workflow,
   busy,
   onRun,
+  onToggle,
+  onDelete,
 }: {
   workflow: CloudWorkflow;
   busy: boolean;
   onRun: () => void;
+  onToggle: () => void;
+  onDelete: () => void;
 }) {
   return (
     <div data-testid="automation-list-row" data-automation-source="cloud" className="@container/row relative w-full min-w-0 rounded-medium bg-default px-4 pt-2.5 pb-2 group/run-row">
@@ -165,9 +175,15 @@ function CloudWorkflowRow({
             <button type="button" className="rounded-medium px-2 py-1 text-body-small text-default hover:bg-muted" onClick={onRun} disabled={busy || workflow.disabled}>
               Run now
             </button>
-            <Link to={`/cloud/${workflow.id}`} className="rounded-medium px-2 py-1 text-body-small text-default hover:bg-muted">
+            <button type="button" className="rounded-medium px-2 py-1 text-body-small text-default hover:bg-muted" onClick={onToggle} disabled={busy}>
+              {workflow.disabled ? 'Enable' : 'Disable'}
+            </button>
+            <Link to={`/cloud/${encodeURIComponent(workflow.id)}`} className="rounded-medium px-2 py-1 text-body-small text-default hover:bg-muted">
               Open
             </Link>
+            <button type="button" className="rounded-medium px-2 py-1 text-body-small text-danger hover:bg-muted" onClick={onDelete} disabled={busy}>
+              Delete
+            </button>
           </div>
         </div>
       </div>
@@ -180,13 +196,33 @@ function GroupSummary({
   workflows,
   busy,
   onDelete,
+  onMembership,
 }: {
   group: WorkflowGroup;
   workflows: Workflow[];
   busy: boolean;
   onDelete: () => void;
+  onMembership: (automationId: string, attached: boolean) => Promise<void>;
 }) {
   const members = workflows.filter((workflow) => group.memberIds.includes(workflow.id));
+  const candidates = workflows.filter((workflow) => !group.memberIds.includes(workflow.id));
+  const [selectedId, setSelectedId] = useState('');
+  const [memberError, setMemberError] = useState<string | null>(null);
+  const [memberBusy, setMemberBusy] = useState(false);
+
+  const changeMembership = async (automationId: string, attached: boolean) => {
+    setMemberBusy(true);
+    setMemberError(null);
+    try {
+      await onMembership(automationId, attached);
+      setSelectedId('');
+    } catch (err) {
+      setMemberError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMemberBusy(false);
+    }
+  };
+
   return (
     <div data-testid="automation-group-summary" className="flex min-w-0 flex-col gap-2 rounded-medium border border-muted p-4">
       <div className="flex items-start justify-between gap-3">
@@ -203,12 +239,47 @@ function GroupSummary({
       ) : (
         <div className="flex flex-col gap-1">
           {members.map((member) => (
-            <span key={member.id} className="min-w-0 truncate rounded-medium border border-muted px-3 py-1.5 text-body-ui text-default">
-              {member.name}
-            </span>
+            <div key={member.id} className="flex min-w-0 items-center justify-between gap-2 rounded-medium border border-muted px-3 py-1.5">
+              <Link to={`/workflows/${encodeURIComponent(member.id)}`} className="min-w-0 truncate text-body-ui text-default hover:underline">
+                {member.name}
+              </Link>
+              <button
+                type="button"
+                className="shrink-0 rounded-medium px-2 py-0.5 text-body-small text-muted hover:bg-muted disabled:opacity-50"
+                onClick={() => void changeMembership(member.id, false)}
+                disabled={busy || memberBusy}
+              >
+                Remove
+              </button>
+            </div>
           ))}
         </div>
       )}
+      <div className="flex flex-wrap items-center gap-2">
+        <select
+          aria-label="Add automation to group"
+          className="w-48 max-w-full rounded-medium border border-default bg-default px-2 py-1 text-body-small text-default"
+          value={selectedId}
+          onChange={(event) => setSelectedId(event.target.value)}
+          disabled={busy || memberBusy || candidates.length === 0}
+        >
+          <option value="">{candidates.length === 0 ? 'All automations are in this group' : 'Add existing automation...'}</option>
+          {candidates.map((candidate) => (
+            <option key={candidate.id} value={candidate.id}>
+              {candidate.name}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className="rounded-medium border border-default px-2 py-1 text-body-small text-default hover:bg-muted disabled:opacity-50"
+          onClick={() => selectedId && void changeMembership(selectedId, true)}
+          disabled={busy || memberBusy || !selectedId}
+        >
+          Add automation to group
+        </button>
+      </div>
+      {memberError ? <p className="text-body-small text-danger">{memberError}</p> : null}
     </div>
   );
 }
@@ -238,10 +309,44 @@ function WorkflowsGalleryContent() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [newGroupName, setNewGroupName] = useState('');
   const [creatingGroup, setCreatingGroup] = useState(false);
+  const [cloudFormOpen, setCloudFormOpen] = useState(false);
+  const [cloudName, setCloudName] = useState('');
+  const [cloudRepository, setCloudRepository] = useState('');
+  const [cloudPrompt, setCloudPrompt] = useState('');
+  const [creatingCloud, setCreatingCloud] = useState(false);
+
+  const createCloudAutomation = async () => {
+    const name = cloudName.trim();
+    const match = /^([^/\s]+)\/([^/\s]+)$/.exec(cloudRepository.trim());
+    const prompt = cloudPrompt.trim();
+    if (!name || !match || !prompt || creatingCloud) return;
+    setCreatingCloud(true);
+    setActionError(null);
+    try {
+      await createCloudWorkflow({
+        name,
+        prompt,
+        repository: { owner: match[1], name: match[2] },
+      });
+      setCloudName('');
+      setCloudRepository('');
+      setCloudPrompt('');
+      setCloudFormOpen(false);
+      await loadCloudWorkflows();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCreatingCloud(false);
+    }
+  };
 
   useEffect(() => {
     void refreshWorkflowDomain();
   }, []);
+
+  useEffect(() => {
+    if (cloudStatus === 'unknown') void refreshStatus();
+  }, [cloudStatus]);
 
   useEffect(() => {
     if (cloudStatus === 'signed_in') void loadCloudWorkflows();
@@ -400,19 +505,82 @@ function WorkflowsGalleryContent() {
         {actionError ? <p className="text-body-small text-danger">{actionError}</p> : null}
 
         {showCloud ? (
-          <section className="flex min-w-0 flex-col gap-1">
+          <section className="flex min-w-0 flex-col gap-1" data-testid="workflow-gallery-cloud">
+            {cloudStatus === 'signed_out' || cloudStatus === 'error' ? (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-medium border border-muted p-3">
+                <span className="min-w-0 flex-1 text-body-small text-muted">
+                  Sign in to Cloud to view and run cloud automations alongside local automations.
+                </span>
+                <Link to="/sign-in" className="rounded-medium bg-button-primary-rest px-3 py-1.5 text-body-small font-medium text-default">
+                  Sign in
+                </Link>
+              </div>
+            ) : cloudStatus === 'unknown' ? (
+              <div className="flex min-h-24 items-center justify-center">
+                <CloudLoading label="Checking your cloud connection…" />
+              </div>
+            ) : (
+              <>
             <div className="flex items-center justify-between gap-2 px-2">
               <h2 className="text-body-small font-medium text-muted">Cloud</h2>
-              {cloudWorkflows.length > 0 ? (
+              <div className="flex items-center gap-1">
                 <button
                   type="button"
-                  className="rounded-medium px-2 py-1 text-body-small text-muted hover:bg-muted"
-                  onClick={() => void loadCloudWorkflows()}
+                  className="rounded-medium border border-default px-2 py-1 text-body-small text-default hover:bg-muted"
+                  onClick={() => setCloudFormOpen((open) => !open)}
+                  disabled={cloudStatus !== 'signed_in'}
                 >
-                  Refresh automations
+                  {cloudFormOpen ? 'Cancel new cloud automation' : 'New cloud automation'}
                 </button>
-              ) : null}
+                {cloudWorkflows.length > 0 ? (
+                  <button
+                    type="button"
+                    className="rounded-medium px-2 py-1 text-body-small text-muted hover:bg-muted"
+                    onClick={() => void loadCloudWorkflows()}
+                  >
+                    Refresh automations
+                  </button>
+                ) : null}
+              </div>
             </div>
+            {cloudFormOpen ? (
+              <div className="flex min-w-0 flex-col gap-2 rounded-medium border border-muted p-3">
+                <input
+                  className="rounded-medium border border-default bg-default px-2 py-1.5 text-body-small text-default"
+                  placeholder="Automation name"
+                  aria-label="Cloud automation name"
+                  value={cloudName}
+                  onChange={(event) => setCloudName(event.target.value)}
+                  disabled={creatingCloud}
+                />
+                <input
+                  className="rounded-medium border border-default bg-default px-2 py-1.5 text-body-small text-default"
+                  placeholder="Repository owner/name"
+                  aria-label="Cloud automation repository"
+                  value={cloudRepository}
+                  onChange={(event) => setCloudRepository(event.target.value)}
+                  disabled={creatingCloud}
+                />
+                <textarea
+                  className="min-h-20 rounded-medium border border-default bg-default px-2 py-1.5 text-body-small text-default"
+                  placeholder="Describe what this cloud automation should do."
+                  aria-label="Cloud automation prompt"
+                  value={cloudPrompt}
+                  onChange={(event) => setCloudPrompt(event.target.value)}
+                  disabled={creatingCloud}
+                />
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    className="rounded-medium bg-button-primary-rest px-3 py-1.5 text-body-small font-medium text-default disabled:opacity-50"
+                    onClick={() => void createCloudAutomation()}
+                    disabled={creatingCloud || !cloudName.trim() || !cloudRepository.trim() || !cloudPrompt.trim()}
+                  >
+                    {creatingCloud ? 'Creating…' : 'Create cloud automation'}
+                  </button>
+                </div>
+              </div>
+            ) : null}
             {cloudError && cloudWorkflows.length > 0 ? (
               <div className="flex items-center justify-between gap-3 rounded-medium border border-muted p-3">
                 <span className="min-w-0 break-words text-body-small text-danger">{cloudError}</span>
@@ -445,6 +613,18 @@ function WorkflowsGalleryContent() {
                         await startWorkflowRun({ workflowId: workflow.id });
                       })
                     }
+                    onToggle={() =>
+                      void withAction(`cloud:${workflow.id}`, async () => {
+                        await updateCloudWorkflow(workflow.id, { disabled: !workflow.disabled });
+                        await loadCloudWorkflows();
+                      })
+                    }
+                    onDelete={() =>
+                      void withAction(`cloud:${workflow.id}`, async () => {
+                        await deleteCloudWorkflow(workflow.id);
+                        await loadCloudWorkflows();
+                      })
+                    }
                   />
                 ))}
               </div>
@@ -460,6 +640,8 @@ function WorkflowsGalleryContent() {
                 description="Use agents to handle recurring work on a cadence you choose or triggered by events."
                 className="min-h-32"
               />
+            )}
+              </>
             )}
           </section>
         ) : null}
@@ -579,6 +761,7 @@ function WorkflowsGalleryContent() {
                       await removeGroup(group.id);
                     })
                   }
+                  onMembership={(automationId, attached) => changeGroupMembership(automationId, group.id, attached)}
                 />
               ))}
             </div>
@@ -608,12 +791,5 @@ export default function WorkflowsPage() {
     );
   }
 
-  return (
-    <CloudConnectionGate
-      title="Connect to Cloud to view automations"
-      description="Sign in to load your cloud automations alongside local automations. Cloud automations run on your connected cloud workspace."
-    >
-      <WorkflowsGalleryContent />
-    </CloudConnectionGate>
-  );
+  return <WorkflowsGalleryContent />;
 }
