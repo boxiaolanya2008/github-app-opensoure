@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
 import type { CloudProject } from '@shared/domain/workflows';
 import { Button, Dialog, Field, Input, SearchInput, Spinner, StatusBadge, Textarea, type StatusTone } from '@/components/ui';
 import { CloudConnectionGate } from '@/features/cloud';
 import { timeAgo } from '@/lib/utils';
 import { cloudStore, createProject, loadProjects, useCloudStore } from '@/stores/cloudStore';
+import { deleteCloudProject, updateCloudProject } from './cloudActions';
 
 type StateFilter = 'all' | 'active' | 'stopped' | 'pending_setup';
 
@@ -66,10 +68,21 @@ function matchesQuery(project: CloudProject, query: string): boolean {
   return haystack.includes(query);
 }
 
-function ProjectRow({ project }: { project: CloudProject }) {
+function ProjectRow({
+  project,
+  busy,
+  onToggleState,
+  onDelete,
+}: {
+  project: CloudProject;
+  busy: boolean;
+  onToggleState: () => void;
+  onDelete: () => void;
+}) {
   const repositories = project.repositories ?? [];
   const updated = project.updatedAt || project.createdAt;
   const branch = repositories.find((repo) => repo.defaultBranch)?.defaultBranch;
+  const canResume = project.state === 'stopped' || project.state === 'pending_setup';
 
   return (
     <article
@@ -100,6 +113,30 @@ function ProjectRow({ project }: { project: CloudProject }) {
           <span>No repositories</span>
         )}
         {branch ? <span className="text-body-small text-muted">{branch}</span> : null}
+      </div>
+      <div className="flex flex-wrap items-center justify-end gap-1.5">
+        <Link
+          to="/workflows?source=cloud"
+          className="rounded-medium border border-default px-2.5 py-1 text-body-small text-default hover:bg-muted"
+        >
+          View automations
+        </Link>
+        <button
+          type="button"
+          className="rounded-medium border border-default px-2.5 py-1 text-body-small text-default hover:bg-muted disabled:opacity-50"
+          onClick={onToggleState}
+          disabled={busy}
+        >
+          {canResume ? 'Resume project' : 'Pause project'}
+        </button>
+        <button
+          type="button"
+          className="rounded-medium border border-default px-2.5 py-1 text-body-small text-danger hover:bg-muted disabled:opacity-50"
+          onClick={onDelete}
+          disabled={busy}
+        >
+          Delete
+        </button>
       </div>
     </article>
   );
@@ -257,6 +294,24 @@ function CloudProjectsContent() {
   const [query, setQuery] = useState('');
   const [stateFilter, setStateFilter] = useState<StateFilter>('all');
   const [creating, setCreating] = useState(false);
+  const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const withProjectAction = async (id: string, action: () => Promise<void>) => {
+    setBusyIds((current) => new Set(current).add(id));
+    setActionError(null);
+    try {
+      await action();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyIds((current) => {
+        const next = new Set(current);
+        next.delete(id);
+        return next;
+      });
+    }
+  };
 
   useEffect(() => {
     void loadProjects();
@@ -389,8 +444,31 @@ function CloudProjectsContent() {
           </div>
         ) : (
           <div className="flex flex-col gap-2" data-testid="cloud-projects-list">
+            {actionError ? (
+              <p role="alert" className="text-body-small text-danger">
+                {actionError}
+              </p>
+            ) : null}
             {filteredProjects.map((project) => (
-              <ProjectRow key={project.id} project={project} />
+              <ProjectRow
+                key={project.id}
+                project={project}
+                busy={busyIds.has(project.id)}
+                onToggleState={() =>
+                  void withProjectAction(project.id, async () => {
+                    const nextState = project.state === 'stopped' || project.state === 'pending_setup' ? 'active' : 'stopped';
+                    await updateCloudProject(project.id, { state: nextState });
+                    await loadProjects();
+                  })
+                }
+                onDelete={() => {
+                  if (typeof window !== 'undefined' && !window.confirm(`Delete project "${project.name}"? This can't be undone.`)) return;
+                  void withProjectAction(project.id, async () => {
+                    await deleteCloudProject(project.id);
+                    await loadProjects();
+                  });
+                }}
+              />
             ))}
           </div>
         )}

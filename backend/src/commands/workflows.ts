@@ -21,7 +21,7 @@ import {
 } from '../../../shared/src/domain/workflows';
 import { NO_MODEL_PROVIDER_MESSAGE, type ModelProviderRecord } from '../../../shared/src/domain/llm';
 import type { CommandRegistry } from '../registry';
-import { deleteKv, getRecord as readRecord, listRecords as readCollection, readKv, upsertRecord } from '../db';
+import { deleteKv, deleteRecord as removeRecord, getRecord as readRecord, listRecords as readCollection, readKv, upsertRecord } from '../db';
 import { listModelProviders, resolveActiveModelTarget, resolveProviderForModel, streamChat } from '../llm/index';
 
 interface CommandDeps {
@@ -80,10 +80,7 @@ function putRecord<T extends { id: string; updatedAt?: string }>(db: DatabaseSyn
 }
 
 function deleteRecord(db: DatabaseSync, collection: string, id: string): boolean {
-  const existing = getRecord(db, collection, id);
-  if (!existing) return false;
-  db.prepare('DELETE FROM records WHERE collection = ? AND id = ?').run(collection, id);
-  return true;
+  return removeRecord(db, collection, id);
 }
 
 function stringParam(params: Record<string, unknown>, key: string): string | undefined {
@@ -828,6 +825,31 @@ export function registerCommands(registry: CommandRegistry, deps: CommandDeps): 
   });
 
   registry.register(WORKFLOW_RPC.getProjectTemplates, () => ({ templates: listRecords<ProjectTemplate>(db, 'project_templates') }));
+
+  registry.register('save_project_template', (params) => {
+    const name = stringParam(params, 'name')?.trim();
+    if (!name) throw new WorkflowCommandError('Enter a name for this template.', 'invalid_request');
+    const id = stringParam(params, 'id') ?? `tpl_${randomUUID()}`;
+    const existing = getRecord<ProjectTemplate>(db, 'project_templates', id);
+    const template: ProjectTemplate = {
+      id,
+      name,
+      description: stringParam(params, 'description') ?? existing?.description ?? '',
+      icon: stringParam(params, 'icon') ?? existing?.icon ?? '',
+      color: stringParam(params, 'color') ?? existing?.color ?? '',
+      prompt: stringParam(params, 'prompt') ?? existing?.prompt,
+    };
+    putRecord(db, 'project_templates', template);
+    return { template };
+  });
+
+  registry.register('delete_project_template', (params) => {
+    const id = requiredId(params, 'id', 'template_id');
+    if (!deleteRecord(db, 'project_templates', id)) {
+      throw new WorkflowCommandError("That template wasn't found.", 'not_found');
+    }
+    return { ok: true };
+  });
 
   registry.register(WORKFLOW_RPC.listCloudProjects, () => {
     throw cloudNotConnected();

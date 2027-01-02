@@ -11,6 +11,7 @@ import {
 import type { CloudStartDreamInput } from '@shared/domain/cloud';
 import { CloudConnectionGate } from '@/features/cloud';
 import { cloudStore, loadDreams, startDream, useCloudStore } from '@/stores/cloudStore';
+import { cancelDreamRun } from './cloudActions';
 import { PATHS } from '@/router/paths';
 import { cx, timeAgo } from '@/lib/utils';
 
@@ -303,7 +304,7 @@ function RunTimelineList({ runs, selectedRunId, onSelect }: RunListProps) {
   );
 }
 
-function RunDetail({ run }: { run: DreamRun }) {
+function RunDetail({ run, cancelling, onCancel }: { run: DreamRun; cancelling: boolean; onCancel: () => void }) {
   const outcomeLabel = dreamOutcomeLabel(run);
   const stages = buildRunStages(run);
   const changes = run.changes ?? [];
@@ -331,8 +332,20 @@ function RunDetail({ run }: { run: DreamRun }) {
               ) : null}
             </p>
           </div>
-          <span className={cx('shrink-0 rounded-full border border-muted px-2 py-0.5 text-body-small', dreamStatusClass(run.status))}>
-            {describeDreamRunStatus(run.status)}
+          <span className="flex shrink-0 items-center gap-2">
+            {run.status === 'running' || run.status === 'awaiting_result' ? (
+              <button
+                type="button"
+                className="rounded-medium border border-default px-2.5 py-1 text-body-small text-danger hover:bg-muted disabled:opacity-60"
+                onClick={onCancel}
+                disabled={cancelling}
+              >
+                {cancelling ? 'Cancelling…' : 'Cancel run'}
+              </button>
+            ) : null}
+            <span className={cx('shrink-0 rounded-full border border-muted px-2 py-0.5 text-body-small', dreamStatusClass(run.status))}>
+              {describeDreamRunStatus(run.status)}
+            </span>
           </span>
         </header>
 
@@ -433,6 +446,8 @@ function DreamRunContent() {
   const [loaded, setLoaded] = useState(false);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     await loadDreams();
@@ -502,7 +517,22 @@ function DreamRunContent() {
       </div>
     );
   } else if (selectedRun) {
-    detail = <RunDetail run={selectedRun} />;
+    const currentRun = selectedRun;
+    detail = (
+      <RunDetail
+        run={currentRun}
+        cancelling={cancellingId === currentRun.id}
+        onCancel={() => {
+          if (cancellingId) return;
+          setCancellingId(currentRun.id);
+          setActionError(null);
+          void cancelDreamRun(currentRun.id)
+            .then(() => refresh())
+            .catch((err) => setActionError(err instanceof Error ? err.message : String(err)))
+            .finally(() => setCancellingId(null));
+        }}
+      />
+    );
   } else if (isLatest && scopeRuns.length === 0 && !loadError) {
     detail = (
       <div className="flex flex-1 items-center justify-center p-6">
@@ -559,6 +589,19 @@ function DreamRunContent() {
           </button>
         </div>
       </header>
+
+      {actionError ? (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 border-b border-muted px-4 py-2 text-body-small">
+          <span className="min-w-0 flex-1 text-danger">{actionError}</span>
+          <button
+            type="button"
+            className="rounded-medium border border-default px-2.5 py-1 text-body-small text-default hover:bg-muted"
+            onClick={() => setActionError(null)}
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
 
       {loadError ? (
         <div

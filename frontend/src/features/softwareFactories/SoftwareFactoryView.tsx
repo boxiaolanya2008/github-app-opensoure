@@ -3,14 +3,17 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { Spinner } from '@/components/ui';
 import { CloudConnectionGate } from '@/features/cloud';
 import { cloudStore, createFactory, loadFactories, useCloudStore } from '@/stores/cloudStore';
-import { wsInvoke } from '@/protocol/client';
-import type { SoftwareFactory } from '@shared/domain/workflows';
+import type { CloudWorkflowRun, SoftwareFactory } from '@shared/domain/workflows';
+import {
+  deleteCloudFactory,
+  listFactoryRuns,
+  runCloudFactory,
+  stopCloudFactory,
+  updateCloudFactory,
+} from '@/features/workflows/cloudActions';
 import { FactoryCard, type FactoryRunInfo } from './FactoryCard';
 import { FactoryDetailView } from './FactoryDetailView';
 import { FactoryDialog, type FactoryFormValues } from './FactoryDialog';
-
-const START_RUN_COMMAND = 'cloud_start_workflow_run';
-const STOP_RUN_COMMAND = 'cloud_stop_factory';
 
 function factoryIdFromPath(pathname: string): string | null {
   const parts = pathname.split('/').filter(Boolean);
@@ -21,6 +24,12 @@ function factoryIdFromPath(pathname: string): string | null {
 function messageOf(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
   return String(error);
+}
+
+function activeRunOf(runs: CloudWorkflowRun[]): FactoryRunInfo | undefined {
+  const active = runs.find((run) => run.status === 'running' || run.status === 'queued' || run.status === 'pending');
+  if (!active) return undefined;
+  return { runId: active.id, startedAt: active.startedAt };
 }
 
 function SoftwareFactoryContent() {
@@ -34,8 +43,9 @@ function SoftwareFactoryContent() {
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [busyIds, setBusyIds] = useState<Record<string, boolean>>({});
-  const [runningRuns, setRunningRuns] = useState<Record<string, FactoryRunInfo>>({});
+  const [runsByFactory, setRunsByFactory] = useState<Record<string, CloudWorkflowRun[]>>({});
   const [actionErrors, setActionErrors] = useState<Record<string, string>>({});
+  const [detailBusy, setDetailBusy] = useState(false);
 
   const selectedId = factoryIdFromPath(location.pathname);
   const list = factories as SoftwareFactory[];
@@ -46,11 +56,36 @@ function SoftwareFactoryContent() {
 
   const refresh = useCallback(() => {
     void loadFactories();
-  }, [loadFactories]);
+  }, []);
 
   useEffect(() => {
     refresh();
   }, [refresh]);
+
+  const loadRuns = useCallback(async (factoryId: string) => {
+    try {
+      const runs = await listFactoryRuns(factoryId);
+      setRunsByFactory((current) => ({ ...current, [factoryId]: runs }));
+    } catch (err) {
+      setActionErrors((current) => ({ ...current, [factoryId]: messageOf(err) }));
+    }
+  }, []);
+
+  useEffect(() => {
+    if (selectedFactory) void loadRuns(selectedFactory.id);
+  }, [selectedFactory, loadRuns]);
+
+  const setBusy = (factoryId: string, busy: boolean) => {
+    setBusyIds((current) => ({ ...current, [factoryId]: busy }));
+  };
+
+  const clearActionError = (factoryId: string) => {
+    setActionErrors((current) => {
+      const next = { ...current };
+      delete next[factoryId];
+      return next;
+    });
+  };
 
   const openFactory = (factory: SoftwareFactory) => {
     navigate(`/software-factories/${encodeURIComponent(factory.id)}`);
@@ -77,64 +112,81 @@ function SoftwareFactoryContent() {
   };
 
   const startRun = async (factory: SoftwareFactory) => {
-    setBusyIds((current) => ({ ...current, [factory.id]: true }));
-    setActionErrors((current) => {
-      const next = { ...current };
-      delete next[factory.id];
-      return next;
-    });
+    setBusy(factory.id, true);
+    clearActionError(factory.id);
     try {
-      const response = await wsInvoke<{ run?: { id?: string }; runId?: string; id?: string }>(START_RUN_COMMAND, {
-        workflow_id: factory.id,
-        factory_id: factory.id,
+      const run = await runCloudFactory(factory.id);
+      setRunsByFactory((current) => {
+        const existing = current[factory.id] ?? [];
+        return { ...current, [factory.id]: [run, ...existing.filter((item) => item.id !== run.id)] };
       });
-      const runId = response?.run?.id ?? response?.runId ?? response?.id ?? `factory-${factory.id}-${Date.now()}`;
-      setRunningRuns((current) => ({
-        ...current,
-        [factory.id]: { runId, startedAt: new Date().toISOString() },
-      }));
     } catch (err) {
       setActionErrors((current) => ({ ...current, [factory.id]: messageOf(err) }));
     } finally {
-      setBusyIds((current) => ({ ...current, [factory.id]: false }));
+      setBusy(factory.id, false);
     }
   };
 
   const stopRun = async (factory: SoftwareFactory, runId: string) => {
-    setBusyIds((current) => ({ ...current, [factory.id]: true }));
-    setActionErrors((current) => {
-      const next = { ...current };
-      delete next[factory.id];
-      return next;
-    });
+    setBusy(factory.id, true);
+    clearActionError(factory.id);
     try {
-      await wsInvoke(STOP_RUN_COMMAND, { factory_id: factory.id, run_id: runId });
-      setRunningRuns((current) => {
-        const next = { ...current };
-        delete next[factory.id];
-        return next;
-      });
+      await stopCloudFactory(factory.id, runId);
+      await loadRuns(factory.id);
     } catch (err) {
       setActionErrors((current) => ({ ...current, [factory.id]: messageOf(err) }));
     } finally {
-      setBusyIds((current) => ({ ...current, [factory.id]: false }));
+      setBusy(factory.id, false);
+    }
+  };
+
+  const toggleEnabled = async (factory: SoftwareFactory) => {
+    setBusy(factory.id, true);
+    clearActionError(factory.id);
+    try {
+      await updateCloudFactory(factory.id, { enabled: !factory.enabled });
+      await loadFactories();
+    } catch (err) {
+      setActionErrors((current) => ({ ...current, [factory.id]: messageOf(err) }));
+    } finally {
+      setBusy(factory.id, false);
+    }
+  };
+
+  const removeFactory = async (factory: SoftwareFactory) => {
+    if (typeof window !== 'undefined' && !window.confirm(`Delete factory "${factory.name}"? This can't be undone.`)) return;
+    setDetailBusy(true);
+    clearActionError(factory.id);
+    try {
+      await deleteCloudFactory(factory.id);
+      closeDetail();
+      await loadFactories();
+    } catch (err) {
+      setActionErrors((current) => ({ ...current, [factory.id]: messageOf(err) }));
+    } finally {
+      setDetailBusy(false);
     }
   };
 
   if (selectedId) {
     if (selectedFactory) {
+      const runs = runsByFactory[selectedFactory.id] ?? [];
       return (
         <FactoryDetailView
           factory={selectedFactory}
-          runningRun={runningRuns[selectedFactory.id]}
-          busy={Boolean(busyIds[selectedFactory.id])}
+          runs={runs}
+          runningRun={activeRunOf(runs)}
+          busy={Boolean(busyIds[selectedFactory.id]) || detailBusy}
           error={actionErrors[selectedFactory.id] ?? null}
           onBack={closeDetail}
           onRun={() => void startRun(selectedFactory)}
           onStop={() => {
-            const run = runningRuns[selectedFactory.id];
+            const run = activeRunOf(runs);
             if (run) void stopRun(selectedFactory, run.runId);
           }}
+          onToggleEnabled={() => void toggleEnabled(selectedFactory)}
+          onDelete={() => void removeFactory(selectedFactory)}
+          onRefreshRuns={() => void loadRuns(selectedFactory.id)}
         />
       );
     }
@@ -248,7 +300,7 @@ function SoftwareFactoryContent() {
                 <div key={factory.id} className="flex min-w-0 flex-col gap-2">
                   <FactoryCard
                     factory={factory}
-                    runningRun={runningRuns[factory.id]}
+                    runningRun={activeRunOf(runsByFactory[factory.id] ?? [])}
                     busy={Boolean(busyIds[factory.id])}
                     onOpen={openFactory}
                     onRun={(item) => void startRun(item)}

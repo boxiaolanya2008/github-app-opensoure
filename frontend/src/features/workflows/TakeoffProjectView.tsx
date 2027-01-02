@@ -1,205 +1,65 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import type { CloudTakeoffProject } from '@shared/domain/cloud';
+import type { CloudWorkflowRun, TakeoffAutomation } from '@shared/domain/workflows';
+import { repositoryFullName, workflowRunStatusLabel } from '@shared/domain/workflows';
 import { CloudConnectionGate } from '@/features/cloud';
 import { Button, EmptyState, ErrorState } from '@/components/feedback';
 import { loadTakeoff, useCloudStore } from '@/stores/cloudStore';
 import { cx, timeAgo } from '@/lib/utils';
+import {
+  createTakeoffProject,
+  listTakeoffRuns,
+  runTakeoffAutomation,
+  setTakeoffAutomationEnabled,
+  updateTakeoffProject,
+} from './cloudActions';
 
 interface TakeoffProjectViewProps {
   projectId?: string;
 }
 
-type RawRecord = Record<string, unknown>;
+const STATE_LABELS: Record<CloudTakeoffProject['state'], string> = {
+  active: 'Active',
+  paused: 'Paused',
+  proposal: 'Proposal',
+  archived: 'Archived',
+};
 
-interface TakeoffTask {
-  id: string;
-  title: string;
-  status: string;
-  detail?: string;
-  children: TakeoffTask[];
-}
+const AUTONOMY_LABELS: Record<string, string> = {
+  supervised: 'Supervised',
+  semi_autonomous: 'Semi-autonomous',
+  autonomous: 'Autonomous',
+  full: 'Full',
+};
 
-interface TakeoffProject {
-  id: string;
-  name: string;
-  description?: string;
-  status: string;
-  repository?: string;
-  progress?: number;
-  updatedAt?: string | number;
-  tasks: TakeoffTask[];
-}
-
-function asRecord(value: unknown): RawRecord | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as RawRecord) : null;
-}
-
-function pickString(record: RawRecord, keys: string[]): string | undefined {
-  for (const key of keys) {
-    const value = record[key];
-    if (typeof value === 'string' && value.trim().length > 0) return value.trim();
-  }
-  return undefined;
-}
-
-function pickNumber(record: RawRecord, keys: string[]): number | undefined {
-  for (const key of keys) {
-    const value = record[key];
-    if (typeof value === 'number' && Number.isFinite(value)) return value;
-    if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))) return Number(value);
-  }
-  return undefined;
-}
-
-function repositoryName(value: unknown): string | undefined {
-  if (typeof value === 'string' && value.trim().length > 0) return value.trim();
-  const record = asRecord(value);
-  if (!record) return undefined;
-  const fullName = pickString(record, ['fullName', 'full_name', 'nameWithOwner', 'name_with_owner', 'name']);
-  if (!fullName) return undefined;
-  const owner = pickString(record, ['owner']);
-  return owner && !fullName.includes('/') ? `${owner}/${fullName}` : fullName;
-}
-
-function normalizeTask(raw: unknown, fallbackId: string): TakeoffTask | null {
-  if (typeof raw === 'string' && raw.trim().length > 0) {
-    return { id: fallbackId, title: raw.trim(), status: '', children: [] };
-  }
-  const record = asRecord(raw);
-  if (!record) return null;
-  const title = pickString(record, ['title', 'name', 'label', 'task', 'step', 'description']) ?? fallbackId;
-  const status = pickString(record, ['status', 'state', 'result']) ?? '';
-  const detail = pickString(record, ['detail', 'details', 'summary', 'description']);
-  const childrenRaw = record.tasks ?? record.steps ?? record.items ?? record.children;
-  const children = Array.isArray(childrenRaw)
-    ? childrenRaw.map((child, index) => normalizeTask(child, `${fallbackId}.${index + 1}`)).filter((child): child is TakeoffTask => child !== null)
-    : [];
-  return {
-    id: pickString(record, ['id', 'taskId', 'task_id', 'key']) ?? fallbackId,
-    title,
-    status,
-    detail: detail && detail !== title ? detail : undefined,
-    children,
-  };
-}
-
-function normalizeProject(raw: unknown, index: number): TakeoffProject | null {
-  const record = asRecord(raw);
-  if (!record) return null;
-  const id = pickString(record, ['id', 'projectId', 'project_id', 'slug', 'uuid']) ?? `takeoff-${index}`;
-  const name = pickString(record, ['name', 'title', 'projectName', 'project_name']) ?? id;
-  const status = pickString(record, ['state', 'status', 'phase', 'stage']) ?? 'unknown';
-  const rawProgress = pickNumber(record, ['progress', 'progressPercent', 'progress_percent', 'percent', 'completion']);
-  let progress = rawProgress;
-  if (progress !== undefined) {
-    progress = progress <= 1 ? progress * 100 : progress;
-    progress = Math.max(0, Math.min(100, Math.round(progress)));
-  }
-  const itemsRaw = record.tasks ?? record.stages ?? record.automations ?? record.steps ?? record.checklist ?? record.plan;
-  const tasks = Array.isArray(itemsRaw)
-    ? itemsRaw.map((item, taskIndex) => normalizeTask(item, `${id}.${taskIndex + 1}`)).filter((task): task is TakeoffTask => task !== null)
-    : [];
-  const updatedAtRaw = record.updatedAt ?? record.updated_at ?? record.lastUpdatedAt ?? record.last_updated_at ?? record.modifiedAt ?? record.createdAt ?? record.created_at;
-  const updatedAt = typeof updatedAtRaw === 'string' || typeof updatedAtRaw === 'number' ? updatedAtRaw : undefined;
-  return {
-    id,
-    name,
-    description: pickString(record, ['description', 'summary', 'goal', 'charter']),
-    status,
-    repository: repositoryName(record.repository ?? record.repo ?? record.repositoryFullName ?? record.repository_full_name),
-    progress,
-    updatedAt,
-    tasks,
-  };
-}
-
-function normalizeProjects(value: unknown): TakeoffProject[] {
-  if (!Array.isArray(value)) return [];
-  return value.map((item, index) => normalizeProject(item, index)).filter((project): project is TakeoffProject => project !== null);
-}
-
-function flattenTasks(tasks: TakeoffTask[]): TakeoffTask[] {
-  const result: TakeoffTask[] = [];
-  for (const task of tasks) {
-    result.push(task);
-    if (task.children.length > 0) result.push(...flattenTasks(task.children));
-  }
-  return result;
-}
-
-function isDoneStatus(status: string): boolean {
-  return /^(done|complete|completed|succeeded|success|passed|finished)$/i.test(status.trim());
-}
-
-function deriveProgress(project: TakeoffProject): number | undefined {
-  if (project.progress !== undefined) return project.progress;
-  const flat = flattenTasks(project.tasks);
-  if (flat.length === 0) return undefined;
-  const done = flat.filter((task) => isDoneStatus(task.status)).length;
-  return done === 0 ? undefined : Math.round((done / flat.length) * 100);
-}
-
-function humanizeStatus(status: string): string {
-  const normalized = status.replace(/[_-]+/g, ' ').trim();
-  if (!normalized) return 'Unknown';
-  return normalized.charAt(0).toUpperCase() + normalized.slice(1);
-}
-
-function statusTone(status: string): string {
-  if (isDoneStatus(status) || /^(ready|active|shipped)$/i.test(status)) return 'text-success';
-  if (/^(running|starting|in_progress|queued|pending|paused|waiting|proposal)$/i.test(status)) return 'text-attention';
-  if (/^(failed|error|stopped|cancelled|canceled|blocked)$/i.test(status)) return 'text-danger';
+function stateTone(state: CloudTakeoffProject['state']): string {
+  if (state === 'active') return 'text-success';
+  if (state === 'proposal') return 'text-attention';
   return 'text-muted';
 }
 
-function statusDotTone(status: string): string {
-  if (isDoneStatus(status) || /^(ready|active|shipped)$/i.test(status)) return 'bg-success-emphasis';
-  if (/^(running|starting|in_progress|queued|pending|proposal)$/i.test(status)) return 'bg-attention-emphasis';
-  if (/^(failed|error|stopped|cancelled|canceled|blocked)$/i.test(status)) return 'bg-danger-emphasis';
+function stateDot(state: CloudTakeoffProject['state']): string {
+  if (state === 'active') return 'bg-success-emphasis';
+  if (state === 'proposal') return 'bg-attention-emphasis';
   return 'bg-neutral-emphasis';
 }
 
-function isStoppedStatus(status: string): boolean {
-  return /^(stopped|paused)$/i.test(status);
+function runTone(status: CloudWorkflowRun['status']): string {
+  if (status === 'succeeded') return 'text-success';
+  if (status === 'failed') return 'text-danger';
+  if (status === 'running' || status === 'queued' || status === 'pending') return 'text-attention';
+  return 'text-muted';
 }
 
-function isNotStarted(project: TakeoffProject): boolean {
-  return /^(not_started|created|pending|queued|draft)$/i.test(project.status) || (project.tasks.length === 0 && project.progress === undefined && project.status === 'unknown');
+function parseRepository(value: string): { owner: string; name: string } | null {
+  const match = /^([^/\s]+)\/([^/\s]+)$/.exec(value.trim());
+  return match ? { owner: match[1], name: match[2] } : null;
 }
 
-function updateLabel(value: string | number | undefined): string {
-  if (value === undefined) return '';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
-  return timeAgo(date);
-}
-
-function ProgressBar({ value }: { value: number }) {
-  return (
-    <div
-      role="progressbar"
-      aria-valuemin={0}
-      aria-valuemax={100}
-      aria-valuenow={value}
-      className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
-    >
-      <div className="h-full rounded-full bg-success-emphasis" style={{ width: `${value}%` }} />
-    </div>
-  );
-}
-
-function StatusBadge({ status }: { status: string }) {
-  return (
-    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-muted px-2 py-0.5 text-body-small">
-      <span aria-hidden="true" className={cx('size-1.5 rounded-full', statusDotTone(status))} />
-      <span className={statusTone(status)}>{humanizeStatus(status)}</span>
-    </span>
-  );
-}
-
-function ProjectCard({ project }: { project: TakeoffProject }) {
-  const progress = deriveProgress(project);
-  const updated = updateLabel(project.updatedAt);
+function ProjectCard({ project }: { project: CloudTakeoffProject }) {
+  const automations = project.automations ?? [];
+  const activeCount = automations.filter((item) => item.enabled).length;
   return (
     <Link
       to={`/takeoff/${encodeURIComponent(project.id)}`}
@@ -208,50 +68,105 @@ function ProjectCard({ project }: { project: TakeoffProject }) {
     >
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <span className="min-w-0 flex-1 truncate text-body-ui font-semibold text-default">{project.name}</span>
-        <StatusBadge status={project.status} />
+        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-muted px-2 py-0.5 text-body-small">
+          <span aria-hidden="true" className={cx('size-1.5 rounded-full', stateDot(project.state))} />
+          <span className={stateTone(project.state)}>{STATE_LABELS[project.state] ?? project.state}</span>
+        </span>
       </div>
       {project.description ? <p className="min-w-0 text-body-small text-muted">{project.description}</p> : null}
-      {project.repository ? <span className="min-w-0 truncate text-body-small text-muted">{project.repository}</span> : null}
-      {progress !== undefined ? (
-        <div className="flex min-w-0 flex-col gap-1">
-          <ProgressBar value={progress} />
-          <span className="text-body-small text-muted">{progress}% complete</span>
-        </div>
-      ) : null}
+      {project.repository ? <span className="min-w-0 truncate text-body-small text-muted">{repositoryFullName(project.repository)}</span> : null}
       <div className="flex min-w-0 flex-wrap items-center gap-2 text-body-small text-muted">
-        {project.tasks.length > 0 ? <span>{flattenTasks(project.tasks).length} steps</span> : null}
-        {updated ? <span>Updated {updated}</span> : null}
+        <span>{automations.length} automations{automations.length > 0 ? ` · ${activeCount} enabled` : ''}</span>
+        <span>Updated {timeAgo(project.updatedAt)}</span>
       </div>
     </Link>
   );
 }
 
-function TaskList({ tasks, depth = 0 }: { tasks: TakeoffTask[]; depth?: number }) {
+function CreateTakeoffForm({ onCreated }: { onCreated: (projectId: string) => void }) {
+  const [name, setName] = useState('');
+  const [repository, setRepository] = useState('');
+  const [description, setDescription] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    const trimmedName = name.trim();
+    if (!trimmedName || saving) return;
+    const parsed = parseRepository(repository);
+    if (repository.trim() && !parsed) {
+      setError('Enter a repository as owner/name.');
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const created = (await createTakeoffProject({
+        name: trimmedName,
+        description: description.trim() || undefined,
+        repository: parsed,
+      })) as CloudTakeoffProject | null;
+      if (created && typeof created.id === 'string') {
+        onCreated(created.id);
+        setName('');
+        setRepository('');
+        setDescription('');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
-    <ul className={cx('flex min-w-0 flex-col gap-2', depth > 0 ? 'pl-6' : undefined)}>
-      {tasks.map((task) => (
-        <li key={task.id} className="flex min-w-0 flex-col gap-2">
-          <div className="flex min-w-0 items-start gap-2">
-            <span aria-hidden="true" className={cx('mt-1 flex size-2 shrink-0 rounded-full', statusDotTone(task.status))} />
-            <div className="flex min-w-0 flex-1 flex-col">
-              <span className="min-w-0 text-body-ui text-default">{task.title}</span>
-              {task.detail ? <span className="min-w-0 text-body-small text-muted">{task.detail}</span> : null}
-            </div>
-            {task.status ? (
-              <span className={cx('shrink-0 text-body-small', statusTone(task.status))}>{humanizeStatus(task.status)}</span>
-            ) : null}
-          </div>
-          {task.children.length > 0 ? <TaskList tasks={task.children} depth={depth + 1} /> : null}
-        </li>
-      ))}
-    </ul>
+    <form onSubmit={submit} className="flex min-w-0 flex-col gap-2 rounded-large border border-default bg-default p-3">
+      <span className="text-body-ui font-semibold text-default">New Takeoff project</span>
+      <div className="flex flex-wrap gap-2">
+        <input
+          className="min-w-40 flex-1 rounded-medium border border-default bg-default px-2 py-1.5 text-body-small text-default"
+          placeholder="Project name"
+          aria-label="Takeoff project name"
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          disabled={saving}
+        />
+        <input
+          className="min-w-40 flex-1 rounded-medium border border-default bg-default px-2 py-1.5 text-body-small text-default"
+          placeholder="owner/name (optional)"
+          aria-label="Takeoff repository"
+          value={repository}
+          onChange={(event) => setRepository(event.target.value)}
+          disabled={saving}
+        />
+        <button
+          type="submit"
+          className="rounded-medium bg-button-primary-rest px-3 py-1.5 text-body-small font-medium text-default disabled:opacity-50"
+          disabled={saving || !name.trim()}
+        >
+          {saving ? 'Creating…' : 'Create project'}
+        </button>
+      </div>
+      <input
+        className="rounded-medium border border-default bg-default px-2 py-1.5 text-body-small text-default"
+        placeholder="Description (optional)"
+        aria-label="Takeoff description"
+        value={description}
+        onChange={(event) => setDescription(event.target.value)}
+        disabled={saving}
+      />
+      {error ? <p className="text-body-small text-danger" role="alert">{error}</p> : null}
+    </form>
   );
 }
 
 function TakeoffListView() {
+  const navigate = useNavigate();
   const takeoffProjects = useCloudStore((state) => state.takeoffProjects);
   const loading = useCloudStore((state) => state.loading);
   const error = useCloudStore((state) => state.error);
+  const [query, setQuery] = useState('');
   const [refreshing, setRefreshing] = useState(false);
 
   const refresh = useCallback(() => {
@@ -263,7 +178,16 @@ function TakeoffListView() {
     refresh();
   }, [refresh]);
 
-  const projects = useMemo(() => normalizeProjects(takeoffProjects), [takeoffProjects]);
+  const projects = useMemo(() => {
+    const normalized = query.trim().toLowerCase();
+    return (takeoffProjects as CloudTakeoffProject[]).filter((project) => {
+      if (!normalized) return true;
+      return [project.name, project.description ?? '', repositoryFullName(project.repository)]
+        .join(' ')
+        .toLowerCase()
+        .includes(normalized);
+    });
+  }, [takeoffProjects, query]);
   const busy = loading || refreshing;
 
   return (
@@ -271,48 +195,41 @@ function TakeoffListView() {
       <div className="flex flex-wrap items-center gap-3">
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <h1 className="text-title-medium font-semibold text-default">Takeoff</h1>
-          <p className="text-body-small text-muted">Cloud projects that start, build, and ship on their own.</p>
+          <p className="text-body-small text-muted">Roll out autonomy for a project one automation at a time.</p>
         </div>
+        <input
+          type="search"
+          className="w-56 max-w-full rounded-medium border border-default bg-default px-3 py-1.5 text-body-small text-default"
+          placeholder="Search projects"
+          aria-label="Search Takeoff projects"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
         <Button size="small" onClick={refresh} disabled={busy}>
-          {busy ? 'Checking…' : 'Check again'}
+          {busy ? 'Checking…' : 'Refresh'}
         </Button>
-        <Link
-          to="/cloud-projects"
-          className="inline-flex h-7 items-center rounded-medium border border-default px-2.5 text-body-small font-medium text-default hover:bg-muted"
-        >
-          New cloud project
-        </Link>
       </div>
 
-      {loading && projects.length === 0 ? (
-        <div className="flex h-full w-full items-center justify-center text-body-ui text-muted">Loading project…</div>
-      ) : error && projects.length === 0 ? (
-        <ErrorState title="Couldn't load Takeoff projects" description={error} actionLabel="Check again" onAction={refresh} />
-      ) : projects.length === 0 ? (
+      <CreateTakeoffForm onCreated={(id) => navigate(`/takeoff/${encodeURIComponent(id)}`)} />
+
+      {loading && takeoffProjects.length === 0 ? (
+        <div className="flex h-full w-full items-center justify-center text-body-ui text-muted">Loading Takeoff projects…</div>
+      ) : error && takeoffProjects.length === 0 ? (
+        <ErrorState title="Couldn't load Takeoff projects" description={error} actionLabel="Retry" onAction={refresh} />
+      ) : takeoffProjects.length === 0 ? (
         <EmptyState
-          title="No projects yet"
-          description="Start a new cloud project and it will show up here."
-          actions={
-            <>
-              <Link
-                to="/cloud-projects"
-                className="inline-flex h-8 items-center rounded-medium border border-default px-3 text-body-ui font-medium text-default hover:bg-muted"
-              >
-                New cloud project
-              </Link>
-              <Button size="small" onClick={refresh} disabled={busy}>
-                Check again
-              </Button>
-            </>
-          }
+          title="No Takeoff projects yet"
+          description="Create a Takeoff project above to configure its automations and autonomy."
         />
+      ) : projects.length === 0 ? (
+        <EmptyState title="No projects match your search" description="Try a different name or repository." />
       ) : (
         <>
           {error ? (
             <div role="alert" className="flex flex-wrap items-center gap-2 rounded-large border border-default bg-default px-3 py-2 text-body-small text-danger">
               <span className="min-w-0 flex-1">{error}</span>
               <Button size="small" onClick={refresh}>
-                Check again
+                Retry
               </Button>
             </div>
           ) : null}
@@ -327,30 +244,102 @@ function TakeoffListView() {
   );
 }
 
+function AutomationRow({
+  automation,
+  busy,
+  onToggle,
+  onRun,
+}: {
+  automation: TakeoffAutomation;
+  busy: boolean;
+  onToggle: () => void;
+  onRun: () => void;
+}) {
+  return (
+    <li className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-medium border border-muted px-3 py-2">
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="min-w-0 truncate text-body-ui font-medium text-default">{automation.name}</span>
+        <span className="min-w-0 truncate text-body-small text-muted">
+          {repositoryFullName(automation.repository)}
+          {automation.schedule ? ` · ${automation.schedule}` : ''}
+          {automation.lastRunAt ? ` · Last run ${timeAgo(automation.lastRunAt)}` : ''}
+        </span>
+        {automation.description ? <span className="min-w-0 text-body-small text-muted">{automation.description}</span> : null}
+      </div>
+      <div className="flex shrink-0 items-center gap-1.5">
+        <span className={cx('text-body-small', automation.enabled ? 'text-success' : 'text-muted')}>
+          {automation.enabled ? 'Enabled' : 'Paused'}
+        </span>
+        <button
+          type="button"
+          className="rounded-medium border border-default px-2 py-1 text-body-small text-default hover:bg-muted disabled:opacity-50"
+          onClick={onRun}
+          disabled={busy || !automation.enabled}
+          title={automation.enabled ? undefined : `Enable ${automation.name} to run it`}
+        >
+          Run
+        </button>
+        <button
+          type="button"
+          className="rounded-medium border border-default px-2 py-1 text-body-small text-default hover:bg-muted disabled:opacity-50"
+          onClick={onToggle}
+          disabled={busy}
+        >
+          {automation.enabled ? 'Pause' : 'Enable'}
+        </button>
+      </div>
+    </li>
+  );
+}
+
 function TakeoffDetailView({ projectId }: { projectId: string }) {
   const navigate = useNavigate();
   const takeoffProjects = useCloudStore((state) => state.takeoffProjects);
   const error = useCloudStore((state) => state.error);
   const [loading, setLoading] = useState(true);
   const [loaded, setLoaded] = useState(false);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [runs, setRuns] = useState<CloudWorkflowRun[]>([]);
+
+  const loadRuns = useCallback(async () => {
+    try {
+      setRuns(await listTakeoffRuns(projectId));
+    } catch {
+      setRuns([]);
+    }
+  }, [projectId]);
 
   const loadDetail = useCallback(() => {
     setLoading(true);
-    void loadTakeoff().finally(() => {
-      setLoading(false);
-      setLoaded(true);
-    });
-  }, []);
+    void loadTakeoff()
+      .then(() => loadRuns())
+      .finally(() => {
+        setLoading(false);
+        setLoaded(true);
+      });
+  }, [loadRuns]);
 
   useEffect(() => {
     loadDetail();
   }, [loadDetail]);
 
-  const projects = useMemo(() => normalizeProjects(takeoffProjects), [takeoffProjects]);
-  const project = useMemo(() => projects.find((item) => item.id === projectId) ?? null, [projects, projectId]);
-  const progress = project ? deriveProgress(project) : undefined;
-  const updated = project ? updateLabel(project.updatedAt) : '';
-  const message = error;
+  const project = useMemo(
+    () => (takeoffProjects as CloudTakeoffProject[]).find((item) => item.id === projectId) ?? null,
+    [takeoffProjects, projectId],
+  );
+
+  const runAction = async (key: string, action: () => Promise<void>) => {
+    setBusyKey(key);
+    setActionError(null);
+    try {
+      await action();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyKey(null);
+    }
+  };
 
   if ((loading || !loaded) && !project) {
     return (
@@ -360,10 +349,10 @@ function TakeoffDetailView({ projectId }: { projectId: string }) {
     );
   }
 
-  if (message && !project) {
+  if (error && !project) {
     return (
       <div className="flex h-full w-full">
-        <ErrorState title="Couldn't load this project" description={message} actionLabel="Check again" onAction={() => void loadDetail()} />
+        <ErrorState title="Couldn't load this project" description={error} actionLabel="Retry" onAction={() => void loadDetail()} />
       </div>
     );
   }
@@ -373,15 +362,17 @@ function TakeoffDetailView({ projectId }: { projectId: string }) {
       <div className="flex h-full w-full">
         <ErrorState
           title="Project not found"
-          description="This project is no longer available. Choose another project from the sidebar."
-          actionLabel="Go home"
+          description="This project is no longer available. Choose another project from the list."
+          actionLabel="Back to Takeoff"
           onAction={() => navigate('/takeoff')}
         />
       </div>
     );
   }
 
-  const flatTasks = flattenTasks(project.tasks);
+  const automations = project.automations ?? [];
+  const settings = project.settings;
+  const isPaused = project.state === 'paused';
 
   return (
     <div className="mx-auto flex h-full min-h-0 w-full max-w-5xl flex-col gap-4 overflow-y-auto p-6" data-testid="takeoff-project-view">
@@ -397,69 +388,131 @@ function TakeoffDetailView({ projectId }: { projectId: string }) {
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <h1 className="min-w-0 truncate text-title-medium font-semibold text-default">{project.name}</h1>
-            <StatusBadge status={project.status} />
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-muted px-2 py-0.5 text-body-small">
+              <span aria-hidden="true" className={cx('size-1.5 rounded-full', stateDot(project.state))} />
+              <span className={stateTone(project.state)}>{STATE_LABELS[project.state] ?? project.state}</span>
+            </span>
           </div>
           {project.description ? <p className="text-body-ui text-muted">{project.description}</p> : null}
           <div className="flex flex-wrap items-center gap-2 text-body-small text-muted">
-            {project.repository ? <span className="min-w-0 truncate">{project.repository}</span> : null}
-            {updated ? <span>Updated {updated}</span> : null}
+            {project.repository ? <span className="min-w-0 truncate">{repositoryFullName(project.repository)}</span> : null}
+            {project.branch ? <span>{project.branch}</span> : null}
+            <span>Updated {timeAgo(project.updatedAt)}</span>
           </div>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           <Button size="small" onClick={() => void loadDetail()} disabled={loading}>
-            {loading ? 'Checking…' : 'Check again'}
+            {loading ? 'Refreshing…' : 'Refresh'}
           </Button>
-          <Link
-            to="/cloud-projects"
-            className="inline-flex h-7 items-center rounded-medium border border-default px-2.5 text-body-small font-medium text-default hover:bg-muted"
+          <button
+            type="button"
+            className="inline-flex h-7 items-center rounded-medium border border-default px-2.5 text-body-small font-medium text-default hover:bg-muted disabled:opacity-50"
+            onClick={() =>
+              void runAction('project-state', async () => {
+                await updateTakeoffProject(project.id, { state: isPaused ? 'active' : 'paused' });
+                await loadTakeoff();
+              })
+            }
+            disabled={busyKey !== null}
           >
-            New cloud project
-          </Link>
+            {isPaused ? 'Resume project' : 'Pause project'}
+          </button>
         </div>
       </div>
 
-      {message ? (
+      {actionError ? (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-large border border-default bg-default px-3 py-2 text-body-small text-danger">
-          <span className="min-w-0 flex-1">{message}</span>
-          <Button size="small" onClick={() => void loadDetail()}>
-            Retry
+          <span className="min-w-0 flex-1">{actionError}</span>
+          <Button size="small" onClick={() => setActionError(null)}>
+            Dismiss
           </Button>
         </div>
       ) : null}
 
-      {progress !== undefined ? (
-        <section className="flex min-w-0 flex-col gap-1.5 rounded-large border border-default bg-default p-4">
-          <div className="flex items-center justify-between gap-2 text-body-small">
-            <span className="font-medium text-default">Progress</span>
-            <span className="text-muted">{progress}% complete</span>
-          </div>
-          <ProgressBar value={progress} />
-        </section>
-      ) : null}
-
-      {isStoppedStatus(project.status) ? (
+      {isPaused ? (
         <div
           className="flex flex-wrap items-center gap-2 rounded-large border border-default bg-default px-3 py-2 text-body-ui text-default"
           data-testid="cloud-project-stopped-notice"
         >
-          <span className="min-w-0 flex-1">This project is stopped. Its agents and sessions don't run or take messages until you resume it.</span>
+          <span className="min-w-0 flex-1">This project is paused. Its automations don&apos;t run until you resume it.</span>
         </div>
       ) : null}
 
       <section className="flex min-w-0 flex-col gap-3 rounded-large border border-default bg-default p-4">
         <div className="flex flex-wrap items-center gap-2">
-          <h2 className="min-w-0 flex-1 text-title-small font-semibold text-default">Stages and tasks</h2>
-          {flatTasks.length > 0 ? <span className="text-body-small text-muted">{flatTasks.length} items</span> : null}
+          <h2 className="min-w-0 flex-1 text-title-small font-semibold text-default">Automations</h2>
+          {automations.length > 0 ? <span className="text-body-small text-muted">{automations.length} automations</span> : null}
         </div>
-        {project.tasks.length > 0 ? (
-          <TaskList tasks={project.tasks} />
-        ) : isNotStarted(project) ? (
-          <div className="flex min-w-0 flex-col items-start gap-2 px-0 py-2">
-            <span className="text-body-ui font-medium text-default">Not started yet</span>
-            <span className="text-body-small text-muted">This cloud project hasn't started yet. Stages and tasks appear here once it starts.</span>
-          </div>
+        {automations.length === 0 ? (
+          <p className="text-body-small text-muted">
+            No automations have been configured for this project yet. Automations added to this project appear here.
+          </p>
         ) : (
-          <div className="min-w-0 px-0 py-2 text-body-small text-muted">No stages or tasks have been reported for this project yet.</div>
+          <ul role="list" className="flex min-w-0 flex-col gap-2">
+            {automations.map((automation) => (
+              <AutomationRow
+                key={automation.id}
+                automation={automation}
+                busy={busyKey !== null || isPaused}
+                onToggle={() =>
+                  void runAction(`toggle:${automation.id}`, async () => {
+                    await setTakeoffAutomationEnabled(project.id, automation.id, !automation.enabled);
+                    await loadTakeoff();
+                  })
+                }
+                onRun={() =>
+                  void runAction(`run:${automation.id}`, async () => {
+                    await runTakeoffAutomation(project.id, automation.id);
+                    await loadTakeoff();
+                    await loadRuns();
+                  })
+                }
+              />
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section className="flex min-w-0 flex-col gap-3 rounded-large border border-default bg-default p-4">
+        <h2 className="text-title-small font-semibold text-default">Project settings</h2>
+        {settings ? (
+          <dl className="grid min-w-0 grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-body-small">
+            <dt className="text-muted">Autonomy</dt>
+            <dd className="text-default">{AUTONOMY_LABELS[settings.autonomy] ?? settings.autonomy}</dd>
+            <dt className="text-muted">Code shipping</dt>
+            <dd className="text-default">{settings.codeShipping}</dd>
+            <dt className="text-muted">Environments</dt>
+            <dd className="min-w-0 break-words text-default">
+              {settings.environments.length > 0 ? settings.environments.join(', ') : 'None configured'}
+            </dd>
+            <dt className="text-muted">Connectors</dt>
+            <dd className="min-w-0 break-words text-default">
+              {settings.connectors.length > 0
+                ? settings.connectors.map((connector) => `${connector.name} (${connector.status})`).join(', ')
+                : 'None configured'}
+            </dd>
+          </dl>
+        ) : (
+          <p className="text-body-small text-muted">No settings have been reported for this project.</p>
+        )}
+      </section>
+
+      <section className="flex min-w-0 flex-col gap-3 rounded-large border border-default bg-default p-4">
+        <h2 className="text-title-small font-semibold text-default">Runs</h2>
+        {runs.length === 0 ? (
+          <p className="text-body-small text-muted">No automation runs have been started for this project yet.</p>
+        ) : (
+          <ul role="list" className="flex min-w-0 flex-col gap-1.5">
+            {runs.map((run) => (
+              <li key={run.id} className="flex min-w-0 items-center justify-between gap-2 rounded-medium border border-muted px-3 py-2">
+                <div className="flex min-w-0 flex-col">
+                  <span className="min-w-0 truncate text-body-small text-default">{run.workflowId}</span>
+                  <span className="text-caption text-muted">Started {timeAgo(run.startedAt)}</span>
+                </div>
+                <span className={cx('shrink-0 text-body-small', runTone(run.status))}>{workflowRunStatusLabel(run.status)}</span>
+              </li>
+            ))}
+          </ul>
         )}
       </section>
     </div>

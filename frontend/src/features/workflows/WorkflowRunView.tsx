@@ -13,7 +13,7 @@ import {
 } from '@shared/domain/workflows';
 import { cx, formatDate, timeAgo } from '@/lib/utils';
 import { WorkflowDialog } from './WorkflowDialog';
-import { loadRuns, removeWorkflow, runWorkflow, stopRun, toggleWorkflowEnabled, useWorkflowDomain, loadWorkflows } from './workflowStore';
+import { loadRuns, removeRun, removeWorkflow, runWorkflow, stopRun, toggleWorkflowEnabled, useWorkflowDomain, loadWorkflows } from './workflowStore';
 
 interface WorkflowRunViewProps {
   workflowId: string;
@@ -63,8 +63,19 @@ function StepCard({ step, index }: { step: WorkflowRunStep; index: number }) {
   );
 }
 
-function RunDetail({ run, workflow }: { run: WorkflowRun; workflow: Workflow }) {
+function RunDetail({
+  run,
+  workflow,
+  busy,
+  onDeleteRun,
+}: {
+  run: WorkflowRun;
+  workflow: Workflow;
+  busy: boolean;
+  onDeleteRun: () => void;
+}) {
   const steps = run.steps ?? [];
+  const isActive = run.status === 'running' || run.status === 'queued' || run.status === 'pending';
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-6">
       <div className="flex min-w-0 flex-col gap-3">
@@ -72,6 +83,16 @@ function RunDetail({ run, workflow }: { run: WorkflowRun; workflow: Workflow }) 
           <span className={cx('text-body-ui font-medium', statusTone(run.status))}>{workflowRunStatusLabel(run.status)}</span>
           <span className="text-body-small text-muted">{describeWorkflowRunTrigger(run.trigger)}</span>
           {run.startedAt ? <span className="text-body-small text-muted">{formatDate(run.startedAt)}</span> : null}
+          {!isActive ? (
+            <button
+              type="button"
+              className="ml-auto rounded-medium border border-default px-2 py-1 text-body-small text-danger hover:bg-muted disabled:opacity-50"
+              onClick={onDeleteRun}
+              disabled={busy}
+            >
+              Delete run
+            </button>
+          ) : null}
         </div>
         {run.summary ? <p className="whitespace-pre-wrap break-words text-body-ui text-default">{run.summary}</p> : null}
         {run.error ? (
@@ -312,7 +333,17 @@ export function WorkflowRunView({ workflowId, runId }: WorkflowRunViewProps) {
 
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
           {activeRun ? (
-            <RunDetail run={activeRun} workflow={workflow} />
+            <RunDetail
+              run={activeRun}
+              workflow={workflow}
+              busy={busy}
+              onDeleteRun={() =>
+                void withAction(async () => {
+                  await removeRun(activeRun.id, workflow.id);
+                  navigate(`/workflows/${encodeURIComponent(workflow.id)}`, { replace: true });
+                })
+              }
+            />
           ) : (
             <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
               <span className="text-body-large font-semibold text-default">This automation hasn&apos;t run yet</span>
