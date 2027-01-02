@@ -1,4 +1,5 @@
 import {
+  CONNECTOR_TRANSPORT_LABELS,
   MCP_TRANSPORT_LABELS,
   describeMcpTransport,
   keyNames,
@@ -6,7 +7,7 @@ import {
 } from '@shared/domain/extensions';
 import { ExtensionIcon } from './ExtensionIcon';
 import { Modal } from './Modal';
-import { itemTypeLabel, statusLabel } from './constants';
+import { canEditItem, canRemoveItem, itemTypeLabel, statusLabel } from './constants';
 
 interface ItemDetailsDialogProps {
   item: ExtensionItem;
@@ -31,6 +32,7 @@ function DetailRow({ label, value }: { label: string; value: string }) {
 export function ItemDetailsDialog({ item, busyLabel, onClose, onToggle, onEdit, onRemove }: ItemDetailsDialogProps) {
   const busy = busyLabel !== undefined;
   const mcp = item.mcp;
+  const connector = item.connector;
   const skill = item.skill;
   const extension = item.extension;
 
@@ -49,7 +51,7 @@ export function ItemDetailsDialog({ item, busyLabel, onClose, onToggle, onEdit, 
           >
             {item.enabled ? 'Disable' : 'Enable'}
           </button>
-          {item.type === 'mcp' || item.type === 'extension' ? (
+          {canEditItem(item) || (item.type === 'skill' && skill?.source === 'personal') ? (
             <button
               type="button"
               onClick={() => onEdit(item)}
@@ -58,7 +60,7 @@ export function ItemDetailsDialog({ item, busyLabel, onClose, onToggle, onEdit, 
               Edit
             </button>
           ) : null}
-          {item.type === 'mcp' || item.type === 'extension' ? (
+          {canRemoveItem(item) ? (
             <button
               type="button"
               disabled={busy}
@@ -121,6 +123,30 @@ export function ItemDetailsDialog({ item, busyLabel, onClose, onToggle, onEdit, 
             {mcp.config.timeout ? <DetailRow label="Timeout" value={`${mcp.config.timeout} s`} /> : null}
             {mcp.error ? <DetailRow label="Error details" value={mcp.error} /> : null}
           </dl>
+        </section>
+      ) : null}
+
+      {connector ? (
+        <section className="mt-4 border-t border-muted pt-3">
+          <h4 className="text-body-ui font-semibold text-default">Configuration</h4>
+          <dl className="mt-2 flex flex-col gap-2">
+            <DetailRow label="Transport" value={CONNECTOR_TRANSPORT_LABELS[connector.config.transport]} />
+            <DetailRow label="URL" value={connector.config.url} />
+            {connector.config.headers && keyNames(connector.config.headers).length > 0 ? (
+              <DetailRow label="Headers" value={keyNames(connector.config.headers).join(', ')} />
+            ) : null}
+            {connector.config.timeout ? <DetailRow label="Timeout" value={`${connector.config.timeout} s`} /> : null}
+            {connector.error ? <DetailRow label="Error details" value={connector.error} /> : null}
+          </dl>
+        </section>
+      ) : null}
+
+      {skill?.body ? (
+        <section className="mt-4 border-t border-muted pt-3">
+          <h4 className="text-body-ui font-semibold text-default">Instructions</h4>
+          <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap rounded-medium border border-muted bg-neutral-muted p-2 font-mono text-caption text-default" data-selectable="true">
+            {skill.body}
+          </pre>
         </section>
       ) : null}
     </Modal>

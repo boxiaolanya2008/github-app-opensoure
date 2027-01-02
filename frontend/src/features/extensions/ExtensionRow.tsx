@@ -2,7 +2,7 @@ import { describeMcpTransport, type ExtensionItem } from '@shared/domain/extensi
 import { ExtensionIcon } from './ExtensionIcon';
 import { PopoverMenu, type PopoverAction } from './PopoverMenu';
 import { ToggleSwitch } from './ToggleSwitch';
-import { canToggleItem, itemRowId, statusLabel } from './constants';
+import { canEditItem, canRemoveItem, canToggleItem, itemRowId, statusLabel } from './constants';
 
 export interface ExtensionRowHandlers {
   onToggle: (item: ExtensionItem, enabled: boolean) => void;
@@ -18,6 +18,7 @@ interface ExtensionRowProps extends ExtensionRowHandlers {
 
 function detailLine(item: ExtensionItem): string | undefined {
   if (item.type === 'mcp' && item.mcp) return describeMcpTransport(item.mcp.config);
+  if (item.type === 'connector' && item.connector) return `${item.connector.config.transport.toUpperCase()} ${item.connector.config.url}`;
   if (item.type === 'skill' && item.skill) return item.skill.path;
   if (item.type === 'extension' && item.extension) return item.extension.location;
   return undefined;
@@ -28,8 +29,10 @@ export function ExtensionRow({ item, pending, onToggle, onEdit, onDetails, onRem
   const busy = busyLabel !== undefined;
   const actions: PopoverAction[] = [];
 
-  if (item.type === 'mcp' || item.type === 'extension') {
+  if (canEditItem(item)) {
     actions.push({ key: 'edit', label: 'Edit configuration', onClick: () => onEdit(item), disabled: busy });
+  }
+  if (canRemoveItem(item)) {
     actions.push({ key: 'remove', label: 'Remove', onClick: () => onRemove(item), disabled: busy, danger: true, separatorBefore: true });
   }
   actions.push({ key: 'details', label: 'Details', onClick: () => onDetails(item) });
