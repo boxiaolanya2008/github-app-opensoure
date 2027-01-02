@@ -3,6 +3,50 @@ import { useEffect, useState, type ElementType } from 'react';
 const DEFAULT_SPINNER_SLOT_CLASS = 'size-[13px]';
 const DEFAULT_PADDING_CLASS = 'py-1';
 
+const LABEL_SEGMENT_SPLIT = /\s*(?:·|\n)\s*/;
+
+function collapseRepeatedWords(value: string): string {
+  const words = value.split(/\s+/).filter(Boolean);
+  if (words.length < 2) return value;
+  for (let period = 1; period <= Math.floor(words.length / 2); period += 1) {
+    if (words.length % period !== 0) continue;
+    let repeated = true;
+    for (let index = period; index < words.length; index += 1) {
+      if (words[index] !== words[index % period]) {
+        repeated = false;
+        break;
+      }
+    }
+    if (repeated) return words.slice(0, period).join(' ');
+  }
+  return value;
+}
+
+function collapseRepeatedUnit(value: string): string {
+  const length = value.length;
+  for (let unit = 1; unit <= Math.floor(length / 2); unit += 1) {
+    if (length % unit !== 0) continue;
+    const chunk = value.slice(0, unit);
+    if (chunk.repeat(length / unit) === value) return chunk.trim();
+  }
+  return value;
+}
+
+export function dedupeLoadingText(text: string | null | undefined): string {
+  const trimmed = text?.trim() ?? '';
+  if (!trimmed) return '';
+  const parts = trimmed.split(LABEL_SEGMENT_SPLIT).map((part) => part.trim()).filter(Boolean);
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const part of parts) {
+    const collapsed = collapseRepeatedWords(collapseRepeatedUnit(part));
+    if (!collapsed || seen.has(collapsed)) continue;
+    seen.add(collapsed);
+    unique.push(collapsed);
+  }
+  return unique.join(' · ');
+}
+
 function cx(...parts: Array<string | false | null | undefined>): string {
   return parts.filter(Boolean).join(' ');
 }
@@ -100,11 +144,12 @@ export function ConversationLoadingIndicator({
   spinnerSlotClassName = DEFAULT_SPINNER_SLOT_CLASS,
   inlinePaddingClassName = DEFAULT_PADDING_CLASS,
 }: ConversationLoadingIndicatorProps) {
+  const normalizedLabel = label ? dedupeLoadingText(label) : '';
   const elapsed = useElapsedSeconds(startedAt, workStartedAt, showTimer);
   const timer = showTimer ? (
     <span className={cx('shrink-0 tabular-nums', timerClassName)}>{formatElapsedSeconds(elapsed)}</span>
   ) : null;
-  const hasLabel = Boolean(label);
+  const hasLabel = Boolean(normalizedLabel);
   const hasLeadingContent = showTimer || hasLabel;
 
   const rootClassName = cx(
@@ -116,8 +161,8 @@ export function ConversationLoadingIndicator({
     className,
   );
 
-  const labelText = label ? (
-    <span className={wrapLabel ? 'break-words' : 'truncate'}>{label}</span>
+  const labelText = normalizedLabel ? (
+    <span className={wrapLabel ? 'break-words' : 'truncate'}>{normalizedLabel}</span>
   ) : null;
   const leadingTimer = timerPosition === 'leading' ? timer : null;
   const trailingTimer =
@@ -140,7 +185,7 @@ export function ConversationLoadingIndicator({
         </span>
       ) : null}
       {leadingTimer}
-      {label ? (
+      {normalizedLabel ? (
         <span className={cx('min-w-0', labelClassName)} title={labelTooltip || undefined}>
           {labelText}
         </span>

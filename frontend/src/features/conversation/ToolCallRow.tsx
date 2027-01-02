@@ -27,6 +27,51 @@ const VARIANT_TEST_IDS: Record<ToolVariant, string> = {
   generic: 'generic-tool-call',
 };
 
+export interface KeyedToolCall {
+  toolCallId?: string;
+  id?: string;
+}
+
+const RAN_PREFIX_SPLIT = /(?=\bRan\b)/;
+const RAN_WRAPPER_PATTERN = /^Ran\s+`([\s\S]*)`$/;
+
+export function collapseRepeatedRanText(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return '';
+  const segments = trimmed.split(RAN_PREFIX_SPLIT);
+  if (segments.length <= 1) return trimmed;
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const segment of segments) {
+    const part = segment.trim();
+    if (!part || seen.has(part)) continue;
+    seen.add(part);
+    unique.push(part);
+  }
+  return unique.join(' ');
+}
+
+export function stripRanWrapper(command: string): string {
+  const collapsed = collapseRepeatedRanText(command);
+  const wrapped = collapsed.match(RAN_WRAPPER_PATTERN);
+  if (wrapped) return collapseRepeatedRanText(wrapped[1]);
+  return collapsed.replace(/^Ran\s+/i, '');
+}
+
+export function dedupeToolCallsByKey<T extends KeyedToolCall>(items: readonly T[]): T[] {
+  const seen = new Set<string>();
+  const unique: T[] = [];
+  for (const item of items) {
+    const key = item.toolCallId || item.id;
+    if (key) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    unique.push(item);
+  }
+  return unique;
+}
+
 export interface ToolCallRowProps {
   id?: string;
   toolName?: string;
@@ -205,7 +250,12 @@ export function ToolCallRow({
 
   const args = parseArguments(content, rawArguments);
   const toolKey = (toolName ?? '').trim().toLowerCase();
-  const command = readString(args, ['command', 'cmd', 'script']);
+  const rawCommand = readString(args, ['command', 'cmd', 'script']);
+  const command = rawCommand
+    ? stripRanWrapper(rawCommand)
+    : /^Ran\b/.test((content ?? '').trim())
+      ? stripRanWrapper(content ?? '')
+      : '';
   const description = readString(args, ['description', 'title']);
   const path = readString(args, ['path', 'file_path', 'filePath', 'file', 'filename']);
   const pattern = readString(args, ['pattern', 'query', 'regex', 'text']);
@@ -233,10 +283,13 @@ export function ToolCallRow({
     );
 
   const label = (() => {
-    if (labelOverride) return <span className="min-w-0 truncate">{labelOverride}</span>;
+    if (labelOverride) {
+      return <span className="min-w-0 truncate">{collapseRepeatedRanText(labelOverride)}</span>;
+    }
     if (variant === 'bash') {
-      const title = description ? capitalizeFirst(description) : toolKey === 'powershell' ? 'PowerShell' : 'Bash';
-      const preview = !open ? toolInfo.summary : '';
+      const normalizedDescription = collapseRepeatedRanText(description);
+      const title = normalizedDescription ? capitalizeFirst(normalizedDescription) : toolKey === 'powershell' ? 'PowerShell' : 'Bash';
+      const preview = !open ? collapseRepeatedRanText(toolInfo.summary) : '';
       return (
         <span className="flex h-[1lh] min-w-0 items-baseline gap-2">
           <span className="min-w-0 truncate">{title}</span>

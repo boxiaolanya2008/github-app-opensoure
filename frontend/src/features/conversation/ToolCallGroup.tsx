@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { DiffStat } from '../diff/DiffStat';
 import { ChevronRightIcon } from './icons';
 import { capitalizeFirst, truncateCommand } from './format';
@@ -118,13 +118,28 @@ function toolTitleOf(message: ConversationMessage): string {
   return name || 'Tool call';
 }
 
+export function dedupeGroupMessages(messages: readonly ConversationMessage[]): ConversationMessage[] {
+  const seen = new Set<string>();
+  const unique: ConversationMessage[] = [];
+  for (const message of messages) {
+    const key = message.toolCallId || message.id;
+    if (key) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    unique.push(message);
+  }
+  return unique;
+}
+
 export function summarizeToolGroup(messages: ConversationMessage[]): string {
-  const titles = messages.map(toolTitleOf).filter((title) => title.length > 0);
+  const unique = dedupeGroupMessages(messages);
+  const titles = unique.map(toolTitleOf).filter((title) => title.length > 0);
   if (titles.length === 0) {
-    const count = Math.max(messages.length, 0);
+    const count = Math.max(unique.length, 0);
     return `Used ${count} ${count === 1 ? 'tool' : 'tools'}`;
   }
-  const extra = messages.length - 1;
+  const extra = unique.length - 1;
   if (extra <= 0) return titles[0];
   return `${titles[0]} and ${extra} other tool call${extra === 1 ? '' : 's'}`;
 }
@@ -189,12 +204,43 @@ export function toolCallDiffStats(message: ConversationMessage): DiffCounts {
 export function summarizeToolGroupDiff(messages: ConversationMessage[]): DiffCounts {
   let insertions = 0;
   let deletions = 0;
-  for (const message of messages) {
+  for (const message of dedupeGroupMessages(messages)) {
     const stats = toolCallDiffStats(message);
     insertions += stats.insertions;
     deletions += stats.deletions;
   }
   return { insertions, deletions };
+}
+
+export function isGroupRunning(messages: readonly ConversationMessage[], running: boolean): boolean {
+  return running || messages.some(isRunningTool);
+}
+
+export function dedupeGroupChildren(children: ReactNode): ReactNode[] {
+  const seen = new Set<string>();
+  const unique: ReactNode[] = [];
+  const visit = (node: ReactNode): void => {
+    if (node === null || node === undefined || typeof node === 'boolean') return;
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item as ReactNode);
+      return;
+    }
+    if (typeof node === 'object' && 'key' in node) {
+      const key = (node as { key: string | null }).key;
+      if (key !== null) {
+        if (seen.has(key)) return;
+        seen.add(key);
+      }
+    }
+    if (typeof node === 'object' && 'type' in node && (node as { type: unknown }).type === Fragment) {
+      const fragmentChildren = (node as { props?: { children?: ReactNode } }).props?.children;
+      visit(fragmentChildren ?? null);
+      return;
+    }
+    unique.push(node);
+  };
+  visit(children);
+  return unique;
 }
 
 export function ToolCallGroup({
@@ -206,7 +252,8 @@ export function ToolCallGroup({
   children,
 }: ToolCallGroupProps) {
   const stateKey = `${sessionId ?? 'session'}:${groupId}`;
-  const groupRunning = running || messages.some(isRunningTool);
+  const uniqueMessages = useMemo(() => dedupeGroupMessages(messages), [messages]);
+  const groupRunning = isGroupRunning(uniqueMessages, running);
   const [open, setOpen] = useState<boolean>(() => disclosureState.get(stateKey) ?? groupRunning);
   const panel = useDisclosurePanel(open);
   const prevRunning = useRef(groupRunning);
@@ -225,8 +272,9 @@ export function ToolCallGroup({
     setOpen(next);
   };
 
-  const summary = summarizeToolGroup(messages);
-  const { insertions, deletions } = summarizeToolGroupDiff(messages);
+  const summary = useMemo(() => summarizeToolGroup(uniqueMessages), [uniqueMessages]);
+  const { insertions, deletions } = useMemo(() => summarizeToolGroupDiff(uniqueMessages), [uniqueMessages]);
+  const uniqueChildren = useMemo(() => dedupeGroupChildren(children), [children]);
 
   return (
     <div
@@ -265,7 +313,7 @@ export function ToolCallGroup({
               data-testid="tool-call-group-panel"
               data-tool-call-list-panel=""
             >
-              <div className="flex flex-col gap-2">{children}</div>
+              <div className="flex flex-col gap-2">{uniqueChildren}</div>
             </div>
           </div>
         </div>

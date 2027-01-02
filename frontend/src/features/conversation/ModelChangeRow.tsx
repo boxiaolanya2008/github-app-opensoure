@@ -62,6 +62,54 @@ interface ModelNoticeParts {
   reasoningEffortLabel?: string;
 }
 
+function collapseRepeatedUnit(value: string): string {
+  const length = value.length;
+  if (length < 4) return value;
+  for (let unit = 1; unit <= Math.floor(length / 2); unit += 1) {
+    if (length % unit !== 0) continue;
+    const chunk = value.slice(0, unit);
+    if (chunk.repeat(length / unit) === value) return chunk.trim();
+  }
+  return value;
+}
+
+function collapseRepeatedWords(value: string): string {
+  const words = value.split(/\s+/).filter(Boolean);
+  if (words.length < 4) return value;
+  for (let period = 1; period <= Math.floor(words.length / 2); period += 1) {
+    if (words.length % period !== 0) continue;
+    let repeated = true;
+    for (let index = period; index < words.length; index += 1) {
+      if (words[index] !== words[index % period]) {
+        repeated = false;
+        break;
+      }
+    }
+    if (repeated) return words.slice(0, period).join(' ');
+  }
+  return value;
+}
+
+export function dedupeNoticeText(text: string | null | undefined): string {
+  const source = (text ?? '').trim();
+  if (!source) return '';
+  const lines = source.split(/\r?\n/);
+  const uniqueLines: string[] = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      if (uniqueLines.length > 0 && uniqueLines[uniqueLines.length - 1] !== '') uniqueLines.push('');
+      continue;
+    }
+    if (uniqueLines[uniqueLines.length - 1] === trimmed) continue;
+    uniqueLines.push(trimmed);
+  }
+  return uniqueLines
+    .map((line) => (line ? collapseRepeatedWords(collapseRepeatedUnit(line)) : line))
+    .join('\n')
+    .trim();
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -199,7 +247,8 @@ function buildModelNotice(props: ModelChangeRowProps): ModelNoticeParts {
     modelNameById,
   } = props;
 
-  if (text && text.trim().length > 0) return { text: text.trim() };
+  const dedupedText = dedupeNoticeText(text);
+  if (dedupedText.length > 0) return { text: dedupedText };
 
   const auto = isAutoModel(modelId);
   const targetDisplay = resolveModelName(modelId, modelName, modelNameById, autoModelLabel);
@@ -303,7 +352,7 @@ function resolveRateLimitSummary(props: ModelChangeRowProps, raw: string): strin
 }
 
 function resolveErrorNotice(props: ModelChangeRowProps): { summary: string; detail?: string; requestId?: string } {
-  const rawText = (props.text ?? '').trim();
+  const rawText = dedupeNoticeText(props.text);
   const withoutPrefix = rawText.startsWith('Error: ') ? rawText.slice(7) : rawText;
   const requestMatch = withoutPrefix.match(REQUEST_ID_PATTERN);
   const detail = (requestMatch ? withoutPrefix.slice(0, requestMatch.index).trim() : withoutPrefix) || 'Unknown error';
@@ -384,7 +433,8 @@ function ModelChangeNotice({ props }: { props: ModelChangeRowProps }) {
 }
 
 function SystemNoticeRow({ props }: { props: ModelChangeRowProps }) {
-  const label = props.text && props.text.trim().length > 0 ? props.text.trim() : (props.modelName ?? DEFAULT_AUTO_LABEL);
+  const noticeText = dedupeNoticeText(props.text);
+  const label = noticeText.length > 0 ? noticeText : (props.modelName ?? DEFAULT_AUTO_LABEL);
   return (
     <div
       className="flex items-start gap-2 text-body-ui leading-body-ui text-muted"
@@ -404,7 +454,8 @@ function SystemNoticeRow({ props }: { props: ModelChangeRowProps }) {
 function SystemErrorRow({ props }: { props: ModelChangeRowProps }) {
   const { summary, requestId } = resolveErrorNotice(props);
   const isWarning = props.warning === true;
-  const hasDetails = props.details !== undefined && props.details.trim().length > 0 && props.details.trim() !== summary;
+  const detailText = dedupeNoticeText(props.details);
+  const hasDetails = detailText.length > 0 && detailText !== summary;
   const icon = isWarning ? (
     <WarningIcon />
   ) : (
